@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
 import zipfile
 from datetime import datetime, timezone
@@ -134,6 +135,8 @@ def main() -> int:
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="папка pages-files (что загружать в Pages)")
     ap.add_argument("--releases-dir", default=str(DEFAULT_RELEASES), help="куда сохранять копии latest.json")
     ap.add_argument("--no-dll-copy", action="store_true", help="не класть region_cheat.dll рядом с zip")
+    ap.add_argument("--keep-old", action="store_true",
+                    help="не удалять старые версии чита/лаунчера из pages-files (по умолчанию удаляются)")
     args = ap.parse_args()
 
     if args.launcher_version is None:
@@ -251,6 +254,34 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "latest.json").write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    # ---- 4b. чистка старых файлов: в Pages остаются только актуальные версии чита и лаунчера,
+    #          чтобы старые (в т.ч. неподписанные/уязвимые) сборки нельзя было скачать по URL
+    removed: list[str] = []
+    if not args.keep_old:
+        files_root = out_dir / "files"
+        cur_ver_dir = f"v{ver}"
+        if files_root.is_dir():
+            for entry in sorted(files_root.iterdir()):
+                if entry.name == "launcher":
+                    continue
+                if entry.name != cur_ver_dir:
+                    if entry.is_dir():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                    removed.append(f"files/{entry.name}")
+        ldir = files_root / "launcher"
+        if ldir.is_dir() and launcher_block:
+            keep = {f"TotallyLauncher-{launcher_block['version']}.exe",
+                    f"TotallyLauncher-{launcher_block['version']}.zip"}
+            for entry in sorted(ldir.iterdir()):
+                if entry.name not in keep:
+                    if entry.is_dir():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                    removed.append(f"files/launcher/{entry.name}")
+
     # ---- 5. копия релиза (для отката)
     rel_dir = Path(args.releases_dir)
     rel_dir.mkdir(parents=True, exist_ok=True)
@@ -272,6 +303,10 @@ def main() -> int:
             print(f" ZIP лаунчера:     {launcher_block['zip_url']}  ({launcher_block['zip_size']} б)")
     print(f" latest.json:      {out_dir / 'latest.json'}")
     print(f" копия релиза:     {rel_dir / ('latest-' + ver + '.json')}")
+    if removed:
+        print(f" Удалены старые:   {', '.join(removed)}")
+    elif args.keep_old:
+        print(" Старые версии:    оставлены (--keep-old)")
     print("=" * 68)
     print("")
     print("Дальше — загрузить в Cloudflare Pages (проект totally-files):")

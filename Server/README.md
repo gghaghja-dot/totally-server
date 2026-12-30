@@ -100,6 +100,8 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 2. `python pages/publish.py --version 1.2.0` — пересоберёт zip чита, прямую DLL (`dll_url`),
    `TotallyLauncher-<ver>.exe/.zip` (версия лаунчера берётся из `config.hpp`) и `latest.json`
    (`dll_sha256`, `dll_url`, `sha256`, `size`, `launcher.version/url/sha256`). «Что нового» (`notes`) не пишется.
+   Старые версии из `pages-files/files/` (прошлые `v*` и `TotallyLauncher-<old>.exe/.zip`) при этом
+   **удаляются автоматически** — в Pages остаются только актуальные файлы (нужно `--keep-old`, чтобы оставить).
 3. Загрузить `pages-files/` в Pages (drag-and-drop или `wrangler pages deploy`).
 4. Готово: Worker отдаёт новый подписанный `latest.json`; лаунчер при запуске сам проверяет:
    - `launcher.version` > его версии → скачивает новый exe по `launcher.url`, сверяет SHA-256,
