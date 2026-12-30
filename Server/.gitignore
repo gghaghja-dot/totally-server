@@ -1,0 +1,23 @@
+# Server/.gitignore — секреты и локальные артефакты НЕ коммитить
+
+# Node / Wrangler
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# локальное состояние mock-сервера и сборки
+state.json
+server.out
+*.bak
+
+# собранная папка для Cloudflare Pages (генерируется pages/publish.py)
+pages-files/
+pages/releases/

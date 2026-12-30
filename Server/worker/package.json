@@ -1,0 +1,16 @@
+{
+  "name": "totally-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker: проверка ключей, выдача ключей ботом, подписанный latest.json и прокси файлов из Cloudflare Pages",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node test/run.mjs",
+    "genkey": "node tools/gen-ed25519.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  }
+}
