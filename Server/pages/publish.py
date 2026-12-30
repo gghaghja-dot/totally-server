@@ -50,12 +50,16 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 LAUNCHER_README = (
     "Totally Launcher\r\n"
     "=================\r\n\r\n"
-    "1. Запустите TotallyLauncher.exe (region_cheat.dll должен лежать рядом, в той же папке).\r\n"
+    "1. Распакуйте архив и запустите TotallyLauncher.exe (DLL чита уже вшита в exe, отдельный файл не нужен).\r\n"
     "2. Введите ключ из бота и нажмите «Войти».\r\n"
     "3. Запустите игру, затем нажмите «Запустить чит» в лаунчере.\r\n"
     "4. В игре нажмите INSERT — откроется меню.\r\n\r\n"
     "Обновления лаунчер загружает сам при запуске.\r\n"
 )
+
+# Метка в exe (extern "C" g_totally_embed_marker из Launcher/src/core/embed.cpp):
+# если она есть — DLL чита вшита в exe ресурсом RCDATA (Вариант A) и отдельный файл в архиве не нужен.
+EMBED_MARKER = b"TOTALLY_DLL_EMBEDDED_v1"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -177,11 +181,21 @@ def main() -> int:
         check_pe(exe_bytes, "TotallyLauncher.exe")
         lver = args.launcher_version
         lzip_name = f"TotallyLauncher-{lver}.zip"
-        lzip_bytes = build_zip([
-            ("TotallyLauncher.exe", exe_bytes),
-            ("region_cheat.dll", dll_bytes),
-            ("README.txt", LAUNCHER_README.encode("utf-8")),
-        ])
+        embedded = EMBED_MARKER in exe_bytes
+        if embedded:
+            # Вариант A: DLL уже внутри exe (RCDATA) — отдельный файл в дистрибутив не кладём
+            lfiles = [
+                ("TotallyLauncher.exe", exe_bytes),
+                ("README.txt", LAUNCHER_README.encode("utf-8")),
+            ]
+        else:
+            lfiles = [
+                ("TotallyLauncher.exe", exe_bytes),
+                ("region_cheat.dll", dll_bytes),
+                ("README.txt", LAUNCHER_README.encode("utf-8")),
+            ]
+        lzip_bytes = build_zip(lfiles)
+        print(f" Лаунчер:          DLL {'вшита в exe (RCDATA)' if embedded else 'отдельным файлом в архиве'}")
         (launcher_dir / lzip_name).write_bytes(lzip_bytes)
         launcher_block = {
             "version": lver,
