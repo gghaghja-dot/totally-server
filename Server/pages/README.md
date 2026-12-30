@@ -26,7 +26,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 `latest.json`:
 ```json
 {
-  "version": "1.1.2",
+  "version": "1.1.3",
   "published_at": "2026-12-31T10:00:00Z",
   "url": null,
   "sha256": null,
@@ -36,8 +36,8 @@ SHA-256 для манифеста. Обновление чита приходи�
   "notes": [],
   "min_version": "1.0.0",
   "launcher": {
-    "version": "1.0.3",
-    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.3.exe",
+    "version": "1.0.4",
+    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.4.exe",
     "sha256": "<sha256 exe>",
     "size": 7600000
   }
@@ -54,7 +54,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 
 ```bash
 cd Server
-python pages/publish.py --version 1.1.2
+python pages/publish.py --version 1.1.3
 ```
 
 Аргументы:
@@ -97,8 +97,8 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 Проверка:
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
-curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.3.exe   # 200, application/octet-stream
-curl -sI https://totally-files.pages.dev/files/v1.1.2/region_cheat-1.1.2.zip         # 404 (zip больше не публикуется)
+curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.4.exe   # 200, application/octet-stream
+curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.3.zip         # 404 (zip больше не публикуется)
 curl -s https://<worker>/api/v1/latest.json                                          # то же тело + X-Signature
 ```
 

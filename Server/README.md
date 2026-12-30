@@ -71,7 +71,7 @@ curl https://<worker>/health     # 200 + X-Signature
 ### 4. Файлы в Cloudflare Pages
 ```bash
 cd Server
-python pages/publish.py --version 1.1.2
+python pages/publish.py --version 1.1.3
 # → Server/pages-files/ : latest.json + files/launcher/TotallyLauncher-<lver>.exe (DLL вшита внутрь).
 #   zip-архивов и открытых region_cheat.dll в Pages нет.
 ```

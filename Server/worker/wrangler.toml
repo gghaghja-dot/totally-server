@@ -15,10 +15,10 @@ PAGES_BASE_URL = "https://totally-files.pages.dev"
 # Публичный ключ Ed25519 (hex) — для отладки/сверки с kPublicKeyHex в лаунчере.
 PUBLIC_KEY_HEX = "f1f707f1904664b01c9c4db6576edd9a9548e4db57b8e8cc325eb184f4dd4ac7"
 # Версия лаунчера (информационное поле launcher_version в /verify)
-LAUNCHER_VERSION = "1.0.3"
+LAUNCHER_VERSION = "1.0.4"
 # SHA-256 актуальной region_cheat.dll (резерв для /verify, если latest.json в Pages недоступен;
 # основной источник — latest.json, его обновляет pages/publish.py при каждом релизе чита)
-DLL_SHA256 = "9465376575907bc94a04073cac47f0fbc593b463349afe7a4996608fa0bfa382"
+DLL_SHA256 = "abafe7d010b1aa05609dc5daaf1d7fcaa04e7d3aeb505284a0421af3b8961ba4"
 
 # Секреты в этот файл НЕ пишутся:
 #   wrangler secret put ED25519_PRIVATE_KEY   # hex seed, 32 байта (64 hex)
