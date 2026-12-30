@@ -153,6 +153,13 @@ let key1, key2;
     check("generate без X-Bot-Secret -> 401 unauthorized + подпись", noauth.status === 401 && noauth.json.error === "unauthorized" && sigOk(noauth));
     const wrong = await call("POST", "/api/v1/generate", { headers: { "X-Bot-Secret": "wrong" }, body: { order_id: "o1" } });
     check("generate с неверным секретом -> 401", wrong.status === 401 && wrong.json.error === "unauthorized");
+    {
+        const saved = env.BOT_SECRET;
+        env.BOT_SECRET = "test-bot-secret\n";
+        const nl = await call("POST", "/api/v1/lookup", { headers: BOT, body: { telegram_user_id: 0 } });
+        check("BOT_SECRET с хвостовым переводом строки в Worker всё равно принимается (trim)", nl.status === 200 && nl.json.ok === true, `status=${nl.status}`);
+        env.BOT_SECRET = saved;
+    }
 
     const bad = await call("POST", "/api/v1/generate", { headers: BOT, body: { order_id: "", plan: "RegionRP Standard", duration_days: 0, telegram_user_id: 1 } });
     check("generate: пустой order_id / days<=0 -> 400", bad.status === 400 && bad.json.error === "bad_request");

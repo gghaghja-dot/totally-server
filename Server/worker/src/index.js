@@ -93,9 +93,27 @@ function safeEqual(a, b) {
     return diff === 0;
 }
 
+// Отпечаток секрета для логов (длина + первые 8 hex SHA-256). Сам секрет не печатается.
+async function secretFingerprint(s) {
+    const d = await crypto.subtle.digest("SHA-256", enc.encode(String(s ?? "")));
+    return [...new Uint8Array(d).slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function botAuthorized(request, env) {
-    if (!env.BOT_SECRET) return false;
-    return safeEqual(request.headers.get("X-Bot-Secret") || "", env.BOT_SECRET);
+    // trim: секрет, заданный через `echo … | wrangler secret put`, может прийти с переводом строки/пробелом
+    const got = (request.headers.get("X-Bot-Secret") || "").trim();
+    const want = String(env.BOT_SECRET || "").trim();
+    if (!want) {
+        console.warn("bot auth: BOT_SECRET не задан в Worker — выполните wrangler secret put BOT_SECRET");
+        return false;
+    }
+    if (safeEqual(got, want)) return true;
+    // Видно в `wrangler tail`: сравните отпечаток с логом бота (BOT_SECRET: len=…, sha256[:8]=…)
+    console.warn(
+        `bot auth failed: got len=${got.length} sha256[:8]=${got ? await secretFingerprint(got) : "-"} ` +
+        `| want len=${want.length} sha256[:8]=${await secretFingerprint(want)}`,
+    );
+    return false;
 }
 
 // ------------------------------------------------------------------ подписанные ответы

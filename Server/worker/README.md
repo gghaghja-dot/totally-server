@@ -46,7 +46,7 @@ worker/
 cd Server/worker
 node tools/gen-ed25519.mjs                    # один раз: seed и публичный ключ
 npx wrangler secret put ED25519_PRIVATE_KEY   # seed (64 hex)
-npx wrangler secret put BOT_SECRET            # 32+ символа
+printf '%s' "$BOT_SECRET" | npx wrangler secret put BOT_SECRET   # 32+ символа, тот же, что в Render env бота
 # database_id из `npx wrangler d1 list` → wrangler.toml; PUBLIC_KEY_HEX → [vars]
 npm install
 npx wrangler deploy
@@ -55,7 +55,7 @@ npx wrangler deploy
 ## Локальная проверка
 
 ```bash
-cd Server/worker && node test/run.mjs    # Node 22+: 68 проверок, D1 = node:sqlite, Pages = заглушка
+cd Server/worker && node test/run.mjs    # Node 22+: 69 проверок, D1 = node:sqlite, Pages = заглушка
 ```
 Проверяются: подпись всех ответов, verify (200/401/403/400/expired/banned/hwid_mismatch),
 гонка двух verify с разными HWID, generate + дубли charge/order, reset_hwid/revoke/unban/refund,
@@ -63,6 +63,13 @@ lookup/stats/sales, latest.json (подпись на лету, секция `lau
 поведение при недоступном Pages, подмена тела ломает подпись.
 
 ## Заметки
+
+- **`BOT_SECRET` должен совпадать с `BOT_SECRET` в Render env бота.** Если Worker отклоняет секрет
+  (`401 unauthorized`), в `wrangler tail` видно строку
+  `bot auth failed: got len=… sha256[:8]=… | want len=… sha256[:8]=…` — сравните её с логом бота при
+  старте (`BOT_SECRET: len=…, sha256[:8]=…`). Сам секрет не логируется. После `wrangler secret put`
+  сделайте `npx wrangler deploy` и перезапустите Render-сервис. Хвостовые пробелы/перевод строки в
+  секрете Worker обрезаются (`trim`), так что `echo … | wrangler secret put` не ломает авторизацию.
 
 - `ED25519_PRIVATE_KEY` — 32-байтовый seed (hex). Если WebCrypto в вашем регионе не поддерживает
   Ed25519, установите `npm i @noble/ed25519` — `sign.js` переключится на него автоматически.

@@ -8,16 +8,35 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
 from typing import Any
 
 import aiohttp
 
 import config
 
+log = logging.getLogger("totally-bot.api")
+
 
 class WorkerError(Exception):
     pass
+
+
+def secret_fingerprint(secret: str | None) -> str:
+    """Отпечаток секрета для логов: длина + первые 8 hex SHA-256. Сам секрет не печатается."""
+    s = (secret or "").strip()
+    if not s:
+        return "не задан (len=0)"
+    return f"len={len(s)}, sha256[:8]={hashlib.sha256(s.encode('utf-8')).hexdigest()[:8]}"
+
+
+def is_config_error(res: dict | None) -> bool:
+    """True, если ошибка — конфигурация: Worker отклонил X-Bot-Secret (401 unauthorized) или не задан WORKER_URL."""
+    if not isinstance(res, dict):
+        return False
+    return res.get("error") in ("unauthorized", "config")
 
 
 def verify_signature(body: bytes, sig_hex: str) -> bool:
@@ -73,6 +92,13 @@ async def _request(method: str, path: str, payload: dict | None = None, retries:
             except Exception:
                 data = {"ok": False, "error": "bad_response", "message": "Некорректный ответ сервера"}
 
+            if status == 401 and isinstance(data, dict) and data.get("error") == "unauthorized":
+                # Секрет не печатаем — только отпечаток, чтобы сравнить с Worker (wrangler secret put BOT_SECRET).
+                log.warning(
+                    "Worker отклонил X-Bot-Secret (401 unauthorized): %s%s | BOT_SECRET бота: %s",
+                    config.WORKER_URL, path, secret_fingerprint(config.BOT_SECRET),
+                )
+                return {"ok": False, "error": "unauthorized", "message": "Неверный X-Bot-Secret", "status": 401}
             if status >= 500 and attempt < retries - 1:
                 last_err = f"http {status}"
                 await asyncio.sleep(1.0 + attempt)
@@ -168,3 +194,12 @@ async def latest() -> dict | None:
     if not data or data.get("error") or not isinstance(data.get("version"), str):
         return None
     return data
+
+
+async def auth_check() -> dict:
+    """Лёгкая проверка, что Worker принимает X-Bot-Secret: lookup несуществующего ключа.
+
+    ok=True — секрет совпадает; error='unauthorized' — секрет бота не равен секрету Worker.
+    """
+    return await _request("POST", "/api/v1/lookup", {"telegram_user_id": 0}, retries=2)
+

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -49,17 +50,86 @@ class IsAdmin(BaseFilter):
         return is_admin(message.from_user.id if message.from_user else None)
 
 
-def main_menu() -> ReplyKeyboardMarkup:
+def main_menu(with_launcher: bool = False) -> ReplyKeyboardMarkup:
+    """Главное меню. Кнопка «Лаунчер» — только у пользователей с активным ключом."""
+    rows = [[
+        KeyboardButton(text=config.BTN_STATUS),
+        KeyboardButton(text=config.BTN_INFO),
+        KeyboardButton(text=config.BTN_BUY),
+    ]]
+    if with_launcher:
+        rows.append([KeyboardButton(text=config.BTN_LAUNCHER)])
     return ReplyKeyboardMarkup(
-        keyboard=[[
-            KeyboardButton(text=config.BTN_STATUS),
-            KeyboardButton(text=config.BTN_INFO),
-            KeyboardButton(text=config.BTN_BUY),
-        ]],
+        keyboard=rows,
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder="Выберите раздел",
     )
+
+
+def license_active(lic: dict | None) -> bool:
+    """Ключ активен: effective_status == 'active' (Worker уже учитывает expires_at)."""
+    if not lic:
+        return False
+    return (lic.get("effective_status") or lic.get("status") or "") == "active"
+
+
+def launcher_block_reason(lic: dict | None) -> str:
+    """'' — лаунчер доступен; иначе причина отказа: no_key / expired / banned / inactive."""
+    if not lic:
+        return "no_key"
+    eff = lic.get("effective_status") or lic.get("status") or ""
+    if eff == "active":
+        return ""
+    if eff == "expired":
+        return "expired"
+    if eff == "banned":
+        return "banned"
+    return "inactive"
+
+
+async def fetch_license(user_id: int) -> tuple[dict | None, dict]:
+    """lookup по telegram_user_id → (лицензия или None, сырой ответ Worker)."""
+    data = await api.lookup(telegram_user_id=user_id)
+    if not data.get("ok"):
+        return None, data
+    return data.get("license"), data
+
+
+async def menu_for(user_id: int) -> ReplyKeyboardMarkup:
+    """Меню под текущий статус ключа: с кнопкой «Лаунчер» только при активном ключе."""
+    try:
+        lic, data = await fetch_license(user_id)
+    except Exception:  # noqa: BLE001 — меню не должно падать из-за сети
+        return main_menu(False)
+    if not data.get("ok") and api.is_config_error(data):
+        log.warning("menu_for: ошибка конфигурации Worker (401 unauthorized)")
+    return main_menu(license_active(lic))
+
+
+_last_config_alert = 0.0
+
+
+async def alert_config_error(bot: Bot, where: str) -> None:
+    """Сообщить админам об ошибке 401 unauthorized (не чаще раза в 5 минут)."""
+    global _last_config_alert
+    now = time.monotonic()
+    if now - _last_config_alert < 300.0:
+        return
+    _last_config_alert = now
+    log.error("ошибка конфигурации (%s): Worker отклонил X-Bot-Secret; BOT_SECRET бота: %s",
+              where, api.secret_fingerprint(config.BOT_SECRET))
+    try:
+        await notify_admins(bot, config.ADMIN_CONFIG_ALERT_TEXT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def admin_error_text(res: dict) -> str:
+    """Текст ошибки для админ-команд: для 401 — подсказка про BOT_SECRET, иначе код и сообщение."""
+    if api.is_config_error(res):
+        return config.ADMIN_CONFIG_ERROR_TEXT
+    return f"Ошибка: <code>{html.escape(str(res.get('error')))}</code> {html.escape(str(res.get('message') or ''))}"
 
 
 def fmt_date(iso: str | None) -> str:
@@ -136,28 +206,37 @@ async def notify_admins(bot: Bot, text: str) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
-    await message.answer(config.START_TEXT, reply_markup=main_menu())
+    await message.answer(config.START_TEXT, reply_markup=await menu_for(message.from_user.id))
 
 
 @router.message(Command("menu"))
 async def cmd_menu(message: Message) -> None:
-    await message.answer("Главное меню:", reply_markup=main_menu())
+    await message.answer("Главное меню:", reply_markup=await menu_for(message.from_user.id))
 
 
 # ------------------------------------------------------------------ Информация
 
+def info_keyboard(active: bool, url: str = "") -> InlineKeyboardMarkup:
+    """Кнопки «Информации»: «Скачать лаунчер» — только при активном ключе."""
+    rows = []
+    if active and url:
+        rows.append([InlineKeyboardButton(text="Скачать лаунчер", url=url)])
+    rows.append([
+        InlineKeyboardButton(text="Канал", url=config.CHANNEL_URL),
+        InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @router.message(F.text == config.BTN_INFO)
 @router.message(Command("help", "info"))
 async def on_info(message: Message) -> None:
-    url = await launcher_url()
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Скачать лаунчер", url=url)],
-        [
-            InlineKeyboardButton(text="Канал", url=config.CHANNEL_URL),
-            InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL),
-        ],
-    ])
-    await message.answer(config.INFO_TEXT, reply_markup=kb)
+    lic, data = await fetch_license(message.from_user.id)
+    if not data.get("ok") and api.is_config_error(data):
+        await alert_config_error(message.bot, "lookup(info)")
+    active = license_active(lic)
+    url = await launcher_url() if active else ""
+    await message.answer(config.INFO_TEXT, reply_markup=info_keyboard(active, url))
 
 
 # ------------------------------------------------------------------ Статус
@@ -166,6 +245,15 @@ def status_view(lic: dict | None, url: str) -> tuple[str, InlineKeyboardMarkup |
     if not lic:
         return config.STATUS_NO_KEY_TEXT, None
     eff = lic.get("effective_status") or lic.get("status") or ""
+    active = eff == "active"
+    if active:
+        launcher_line = "Лаунчер: доступен — кнопка ниже"
+    elif eff == "expired":
+        launcher_line = "Лаунчер: недоступен — срок ключа истёк"
+    elif eff == "banned":
+        launcher_line = "Лаунчер: недоступен — ключ заблокирован"
+    else:
+        launcher_line = "Лаунчер: недоступен"
     lines = [
         "Статус лицензии",
         "",
@@ -174,34 +262,43 @@ def status_view(lic: dict | None, url: str) -> tuple[str, InlineKeyboardMarkup |
         f"Статус: {config.STATUS_LABELS.get(eff, eff)}",
         f"Действует до: {fmt_date(lic.get('expires_at'))}",
         f"HWID: <code>{mask_hwid(lic.get('hwid'))}</code>",
+        launcher_line,
     ]
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Скачать лаунчер", url=url)],
-        [InlineKeyboardButton(text="Обновить", callback_data="status:refresh")],
-    ])
-    return "\n".join(lines), kb
+    rows = []
+    if active and url:
+        rows.append([InlineKeyboardButton(text="Скачать лаунчер", url=url)])
+    rows.append([InlineKeyboardButton(text="Обновить", callback_data="status:refresh")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @router.message(F.text == config.BTN_STATUS)
 @router.message(Command("status", "key"))
 async def on_status(message: Message) -> None:
-    data = await api.lookup(telegram_user_id=message.from_user.id)
+    lic, data = await fetch_license(message.from_user.id)
     if not data.get("ok"):
-        await message.answer(config.STATUS_ERROR_TEXT)
+        if api.is_config_error(data):
+            await alert_config_error(message.bot, "lookup(status)")
+            await message.answer(config.STATUS_CONFIG_ERROR_TEXT)
+        else:
+            await message.answer(config.STATUS_ERROR_TEXT)
         return
-    url = await launcher_url()
-    text, kb = status_view(data.get("license"), url)
-    await message.answer(text, reply_markup=kb if kb else main_menu())
+    url = await launcher_url() if license_active(lic) else ""
+    text, kb = status_view(lic, url)
+    await message.answer(text, reply_markup=kb if kb else main_menu(False))
 
 
 @router.callback_query(F.data == "status:refresh")
 async def on_status_refresh(cb: CallbackQuery) -> None:
-    data = await api.lookup(telegram_user_id=cb.from_user.id)
+    lic, data = await fetch_license(cb.from_user.id)
     if not data.get("ok"):
-        await cb.answer(config.STATUS_ERROR_TEXT, show_alert=True)
+        if api.is_config_error(data):
+            await alert_config_error(cb.bot, "lookup(status:refresh)")
+            await cb.answer(config.STATUS_CONFIG_ERROR_TEXT, show_alert=True)
+        else:
+            await cb.answer(config.STATUS_ERROR_TEXT, show_alert=True)
         return
-    url = await launcher_url()
-    text, kb = status_view(data.get("license"), url)
+    url = await launcher_url() if license_active(lic) else ""
+    text, kb = status_view(lic, url)
     try:
         if kb:
             await cb.message.edit_text(text, reply_markup=kb)
@@ -210,6 +307,34 @@ async def on_status_refresh(cb: CallbackQuery) -> None:
     except Exception:  # текст не изменился / сообщение старое
         pass
     await cb.answer("Обновлено")
+
+
+# ------------------------------------------------------------------ Лаунчер (только с активным ключом)
+
+@router.message(F.text == config.BTN_LAUNCHER)
+@router.message(Command("launcher", "download"))
+async def on_launcher(message: Message) -> None:
+    lic, data = await fetch_license(message.from_user.id)
+    if not data.get("ok"):
+        if api.is_config_error(data):
+            await alert_config_error(message.bot, "lookup(launcher)")
+            await message.answer(config.STATUS_CONFIG_ERROR_TEXT)
+        else:
+            await message.answer(config.STATUS_ERROR_TEXT)
+        return
+    reason = launcher_block_reason(lic)
+    if reason:
+        # ключа нет / истёк / забанен — ссылки нет, кнопку «Лаунчер» из меню убираем
+        await message.answer(config.LAUNCHER_DENY_TEXTS[reason], reply_markup=main_menu(False))
+        return
+    url = await launcher_url()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скачать лаунчер", url=url)],
+        [InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL)],
+    ])
+    until = fmt_date(lic.get("expires_at"))
+    text = config.LAUNCHER_TEXT + (f"\n\nКлюч активен до: {until}" if until != "—" else "")
+    await message.answer(text, reply_markup=kb)
 
 
 # ------------------------------------------------------------------ Покупка (Stars / XTR)
@@ -295,6 +420,8 @@ async def send_key(message: Message, key: str, expires_at: str | None, plan_titl
         f"Вопросы: {config.SUPPORT_HANDLE}",
     ]
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    # ключ активен — закрепляем кнопку «Лаунчер» в меню
+    await message.answer("Ключ активирован — кнопка «Лаунчер» добавлена в меню.", reply_markup=main_menu(True))
 
 
 @router.message(F.successful_payment)
@@ -331,6 +458,10 @@ async def on_successful_payment(message: Message) -> None:
     if res.get("error") == "duplicate_charge":
         # платёж уже обработан ранее — повторно ключ не выдаём, показываем существующий
         look = await api.lookup(payment_charge_id=charge)
+        if api.is_config_error(look):
+            await alert_config_error(message.bot, "lookup(duplicate_charge)")
+            await message.answer(config.STATUS_CONFIG_ERROR_TEXT)
+            return
         lic = (look or {}).get("license")
         if lic and lic.get("key"):
             await send_key(message, lic["key"], lic.get("expires_at"), lic.get("plan"))
@@ -339,13 +470,16 @@ async def on_successful_payment(message: Message) -> None:
         return
 
     log.error("не удалось выдать ключ: charge=%s error=%s", charge, res.get("error"))
+    if api.is_config_error(res):
+        await alert_config_error(message.bot, "generate(payment)")
     await message.answer(
         "Платёж прошёл, но ключ не выдался автоматически. Напишите в поддержку "
         f"{config.SUPPORT_HANDLE} — мы выдадим ключ вручную."
     )
+    hint = "\n" + config.ADMIN_CONFIG_ERROR_TEXT if api.is_config_error(res) else ""
     await notify_admins(
         message.bot,
-        f"Ошибка выдачи ключа: charge={charge}, user={user.id}, plan={plan['id']}, error={res.get('error')}",
+        f"Ошибка выдачи ключа: charge={charge}, user={user.id}, plan={plan['id']}, error={res.get('error')}{hint}",
     )
 
 
@@ -404,7 +538,7 @@ async def cmd_gen(message: Message, command: CommandObject) -> None:
         note=note,
     )
     if not res.get("ok"):
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code> {html.escape(str(res.get('message') or ''))}")
+        await message.answer(admin_error_text(res))
         return
     await message.answer(
         "Ключ выдан:\n"
@@ -425,7 +559,7 @@ async def cmd_revoke(message: Message, command: CommandObject) -> None:
     if res.get("ok"):
         await message.answer(f"Ключ заблокирован: <code>{html.escape(res.get('key', key))}</code>")
     else:
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code> {html.escape(str(res.get('message') or ''))}")
+        await message.answer(admin_error_text(res))
 
 
 @router.message(Command("unban"), IsAdmin())
@@ -438,7 +572,7 @@ async def cmd_unban(message: Message, command: CommandObject) -> None:
     if res.get("ok"):
         await message.answer(f"Ключ разблокирован: <code>{html.escape(res.get('key', key))}</code>")
     else:
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code> {html.escape(str(res.get('message') or ''))}")
+        await message.answer(admin_error_text(res))
 
 
 @router.message(Command("reset_hwid"), IsAdmin())
@@ -451,7 +585,7 @@ async def cmd_reset_hwid(message: Message, command: CommandObject) -> None:
     if res.get("ok"):
         await message.answer(f"HWID сброшен: <code>{html.escape(res.get('key', key))}</code>\nКлюч можно активировать на другом ПК.")
     else:
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code> {html.escape(str(res.get('message') or ''))}")
+        await message.answer(admin_error_text(res))
 
 
 @router.message(Command("sales"), IsAdmin())
@@ -463,7 +597,7 @@ async def cmd_sales(message: Message, command: CommandObject) -> None:
         limit = 10
     res = await api.sales(limit)
     if not res.get("ok"):
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code>")
+        await message.answer(admin_error_text(res))
         return
     orders = res.get("orders") or []
     if not orders:
@@ -487,7 +621,7 @@ async def cmd_userinfo(message: Message, command: CommandObject) -> None:
         return
     res = await api.lookup(telegram_user_id=int(raw))
     if not res.get("ok"):
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code>")
+        await message.answer(admin_error_text(res))
         return
     lic = res.get("license")
     orders = res.get("orders") or []
@@ -518,7 +652,7 @@ async def cmd_userinfo(message: Message, command: CommandObject) -> None:
 async def cmd_stats(message: Message) -> None:
     res = await api.stats()
     if not res.get("ok"):
-        await message.answer(f"Ошибка: <code>{html.escape(str(res.get('error')))}</code>")
+        await message.answer(admin_error_text(res))
         return
     await message.answer(
         "Статистика\n\n"
@@ -540,6 +674,24 @@ async def cmd_admin_denied(message: Message) -> None:
 
 # ------------------------------------------------------------------ запуск
 
+async def startup_auth_check(bot: Bot) -> None:
+    """Фоновая проверка при старте: принимает ли Worker наш X-Bot-Secret (без вывода секрета)."""
+    res = await api.auth_check()
+    if res.get("ok"):
+        log.info("проверка X-Bot-Secret: OK — Worker принял секрет (BOT_SECRET: %s)",
+                 api.secret_fingerprint(config.BOT_SECRET))
+    elif api.is_config_error(res):
+        log.error(
+            "проверка X-Bot-Secret: 401 unauthorized — BOT_SECRET бота (%s) НЕ совпадает с секретом Worker. "
+            "Задайте одинаковый секрет: wrangler secret put BOT_SECRET и Render env BOT_SECRET",
+            api.secret_fingerprint(config.BOT_SECRET),
+        )
+        await alert_config_error(bot, "startup")
+    else:
+        log.warning("проверка X-Bot-Secret: не удалось выполнить (%s: %s)",
+                    res.get("error"), res.get("message"))
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not config.BOT_TOKEN:
@@ -555,6 +707,12 @@ async def main() -> None:
     # health-check поднимается в daemon-потоке ДО старта polling.
     health_srv = health.start()
 
+    # Отпечатки для сверки секретов: сам секрет в лог не попадает.
+    log.info("worker=%s", config.WORKER_URL)
+    log.info("BOT_SECRET: %s", api.secret_fingerprint(config.BOT_SECRET))
+    if config.PUBLIC_KEY_HEX:
+        log.info("PUBLIC_KEY_HEX: %s…", config.PUBLIC_KEY_HEX[:16])
+
     bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
@@ -567,6 +725,7 @@ async def main() -> None:
             BotCommand(command="help", description="Информация и помощь"),
         ])
         log.info("бот запущен (worker=%s)", config.WORKER_URL)
+        asyncio.create_task(startup_auth_check(bot))
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await bot.session.close()

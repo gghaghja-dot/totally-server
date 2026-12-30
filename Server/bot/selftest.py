@@ -128,6 +128,59 @@ if srv is not None:
           any(t.name == "health-http" and t.daemon for t in __import__("threading").enumerate()))
     health.stop(srv)
 
+print("8. Доступ к лаунчеру (только с активным ключом)")
+ACTIVE = {"key": "TOTL-AAAA-BBBB-CCCC", "plan": "RegionRP Standard", "effective_status": "active",
+          "expires_at": "2027-01-29T00:00:00Z", "hwid": None}
+EXPIRED = dict(ACTIVE, effective_status="expired", expires_at="2026-01-01T00:00:00Z")
+BANNED = dict(ACTIVE, effective_status="banned")
+check("license_active: active -> True", bot.license_active(ACTIVE) is True)
+check("license_active: expired/banned/None -> False",
+      bot.license_active(EXPIRED) is False and bot.license_active(BANNED) is False and bot.license_active(None) is False)
+check("launcher_block_reason: active -> ''", bot.launcher_block_reason(ACTIVE) == "")
+check("launcher_block_reason: expired/banned/no_key",
+      bot.launcher_block_reason(EXPIRED) == "expired" and bot.launcher_block_reason(BANNED) == "banned"
+      and bot.launcher_block_reason(None) == "no_key")
+check("меню без ключа: 3 кнопки, без «Лаунчер»",
+      [b.text for row in bot.main_menu(False).keyboard for b in row] == ["Статус", "Информация", "Покупка"])
+check("меню с активным ключом: добавлена кнопка «Лаунчер»",
+      [b.text for row in bot.main_menu(True).keyboard for b in row] == ["Статус", "Информация", "Покупка", "Лаунчер"])
+kb_active = bot.info_keyboard(True, "https://example.test/l.zip")
+check("«Информация» с активным ключом: есть «Скачать лаунчер»",
+      any(b.url == "https://example.test/l.zip" for row in kb_active.inline_keyboard for b in row))
+kb_no = bot.info_keyboard(False, "https://example.test/l.zip")
+check("«Информация» без ключа: ссылки на лаунчер нет",
+      all(b.url != "https://example.test/l.zip" for row in kb_no.inline_keyboard for b in row))
+t_act, k_act = bot.status_view(ACTIVE, "https://example.test/l.zip")
+check("статус active: кнопка «Скачать лаунчер» + «Обновить»",
+      any(b.url == "https://example.test/l.zip" for row in k_act.inline_keyboard for b in row)
+      and any(b.callback_data == "status:refresh" for row in k_act.inline_keyboard for b in row))
+t_exp, k_exp = bot.status_view(EXPIRED, "https://example.test/l.zip")
+check("статус expired: кнопки скачивания нет, текст про истёкший срок",
+      all(b.url is None for row in k_exp.inline_keyboard for b in row)
+      and "истёк" in t_exp and any(b.callback_data == "status:refresh" for row in k_exp.inline_keyboard for b in row))
+t_ban, k_ban = bot.status_view(BANNED, "https://example.test/l.zip")
+check("статус banned: кнопки скачивания нет, текст про блокировку",
+      all(b.url is None for row in k_ban.inline_keyboard for b in row) and "заблокирован" in t_ban)
+check("тексты отказа для всех причин заданы",
+      all(r in config.LAUNCHER_DENY_TEXTS for r in ("no_key", "expired", "banned", "inactive")))
+
+print("9. Ошибка конфигурации (401 unauthorized) и отпечаток секрета")
+fp = api.secret_fingerprint("super-secret-value")
+check("отпечаток не содержит сам секрет", "super-secret-value" not in fp and "len=18" in fp and "sha256[:8]=" in fp, fp)
+check("отпечаток пустого секрета", api.secret_fingerprint("") == "не задан (len=0)")
+check("is_config_error: unauthorized/config -> True", api.is_config_error({"error": "unauthorized"}) is True
+      and api.is_config_error({"error": "config"}) is True)
+check("is_config_error: network/invalid_key -> False", api.is_config_error({"error": "network"}) is False
+      and api.is_config_error({"error": "invalid_key"}) is False and api.is_config_error(None) is False)
+check("пользовательский текст 401 — «Ошибка конфигурации», а не «Попробуйте позже»",
+      "конфигурации" in config.STATUS_CONFIG_ERROR_TEXT and "Попробуйте позже" not in config.STATUS_CONFIG_ERROR_TEXT)
+check("текст для админа при 401 содержит подсказку про BOT_SECRET",
+      "BOT_SECRET" in bot.admin_error_text({"error": "unauthorized"}) and "401" in bot.admin_error_text({"error": "unauthorized"}))
+check("обычная ошибка в админ-команде: код и сообщение",
+      "invalid_key" in bot.admin_error_text({"error": "invalid_key", "message": "Ключ не найден"}))
+check("INFO_TEXT не обещает ссылку без ключа",
+      "Скачать лаунчер" in config.INFO_TEXT and "активен" in config.INFO_TEXT)
+
 print("")
 print(f"BOT SELFTEST: {'PASS' if failed == 0 else 'FAIL'} ({passed} pass, {failed} fail)")
 sys.exit(0 if failed == 0 else 1)

@@ -9,19 +9,23 @@ bot/
 ├─ config.py        # env, тарифы (Standard 30 дн — 150 ⭐, Pro 180 дн — 700 ⭐), тексты
 ├─ api.py           # вызовы Worker (aiohttp, ретраи), проверка подписи latest.json (Ed25519, cryptography)
 ├─ health.py        # HTTP health-check для Render: GET / и GET /health -> 200 "OK" на 0.0.0.0:$PORT (daemon-поток)
-├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись, health (32 проверки)
+├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись, health, доступ к лаунчеру, 401 (52 проверки)
 ├─ requirements.txt # aiogram>=3.7,<4, aiohttp>=3.9, cryptography>=42
 └─ README.md
 ```
 
 ## Что умеет
 
-Меню (ReplyKeyboard, 3 кнопки в ряд): **Статус** · **Информация** · **Покупка**.
+Меню (ReplyKeyboard, 3 кнопки в ряд): **Статус** · **Информация** · **Покупка**; при активном ключе добавляется 4-я кнопка **Лаунчер**.
 
 - **Статус** — ключ, тариф, статус (Активен / Срок истёк / Заблокирован), дата окончания, HWID (маска),
   кнопки «Скачать лаунчер» (`launcher.url` из `latest.json`) и «Обновить». Если ключа нет — подсказка купить.
-- **Информация** — как запустить (скачать → запустить → ввести ключ → «Запустить чит» → INSERT в игре),
-  ссылки на канал и поддержку.
+- **Информация** — как запустить (покупка → ключ → скачать лаунчер → запустить → ввести ключ →
+  «Запустить чит» → INSERT в игре), ссылки на канал и поддержку. Прямой ссылки на скачивание нет;
+  кнопка «Скачать лаунчер» появляется только у пользователя с активным ключом.
+- **Лаунчер** (кнопка в меню, только при активном ключе) — ссылка на `launcher.url` из `latest.json`
+  + краткая инструкция. Если ключа нет / истёк / забанен — ссылки нет, показывается причина,
+  кнопка «Лаунчер» убирается из меню.
 - **Покупка** — inline-кнопки тарифов → `sendInvoice` (`currency: "XTR"`, `provider_token: ""`) →
   `pre_checkout_query` (сверка суммы/тарифа) → `successful_payment` → идемпотентность по
   `payment_charge_id` (повтор не выдаёт второй ключ) → `POST /api/v1/generate` → ключ в `<code>` +
@@ -44,13 +48,50 @@ bot/
 | `/stats` | продажи, звёзды, активные/забаненные/активированные ключи, возвраты |
 | `/id` | показать свой Telegram ID (удобно для `ADMIN_USER_ID`) |
 
+### Доступ к лаунчеру (только с активным ключом)
+
+Ссылка на лаунчер (`launcher.url` из `latest.json` через Worker, с проверкой подписи Ed25519 —
+хардкода нет, только `FALLBACK_LAUNCHER_URL` на случай недоступности манифеста) выдаётся **только**
+пользователю с активным ключом: `effective_status == "active"` (Worker сам учитывает `expires_at > now`).
+
+| Где | Без ключа / истёк / забанен | Активный ключ |
+|---|---|---|
+| «Информация» | только текст-инструкция + Канал/Поддержка, **без** кнопки скачивания | + кнопка «Скачать лаунчер» |
+| «Статус» | строка «Лаунчер: недоступен — срок ключа истёк / ключ заблокирован», кнопки скачивания нет | строка «Лаунчер: доступен — кнопка ниже» + кнопка «Скачать лаунчер» |
+| Меню (ReplyKeyboard) | 3 кнопки: Статус · Информация · Покупка | 4-я кнопка «Лаунчер» (обновляется при `/start`, `/menu`, после покупки; при отказе в «Лаунчер» — снимается) |
+| После покупки | — | в сообщении с ключом кнопка «Скачать лаунчер» + сообщение обновляет меню (добавляет «Лаунчер») |
+
+Тексты отказов — `config.LAUNCHER_DENY_TEXTS` (`no_key`, `expired`, `banned`, `inactive`).
+
+### Ошибка 401 unauthorized (BOT_SECRET)
+
+**`BOT_SECRET` должен быть ОДИНАКОВЫМ в двух местах:**
+1. Worker secret: `npx wrangler secret put BOT_SECRET` (или Dashboard → Worker → Settings → Variables → Secret);
+2. Render env: Environment → `BOT_SECRET` (то же значение).
+
+После смены секрета: **передеплоить Worker** (`wrangler deploy` или Save в Dashboard) и **перезапустить
+Render-сервис** (Manual Deploy → Restart, либо новый деплой) — иначе бот и Worker останутся со старыми
+значениями и все бот-эндпоинты (`/generate`, `/lookup`, `/stats`, `/sales`, `/revoke`, `/unban`,
+`/reset_hwid`, `/refund`) будут отвечать `401 unauthorized`. Признак в логах Worker (`wrangler tail`):
+`bot auth failed: got len=… sha256[:8]=… | want len=… sha256[:8]=…`; в логах Render при старте бота:
+`BOT_SECRET: len=…, sha256[:8]=…` — отпечатки должны совпадать (сам секрет нигде не печатается).
+Хвостовые пробелы/перевод строки в секрете Worker обрезаются (`trim`), но лучше задавать без них:
+`printf '%s' "$BOT_SECRET" | npx wrangler secret put BOT_SECRET`.
+
+Что видит пользователь при 401: «Ошибка конфигурации сервера. Мы уже получили уведомление…»
+(не «Попробуйте позже»). Админу в Telegram уходит алерт (не чаще раза в 5 минут), в лог —
+`Worker отклонил X-Bot-Secret (401 unauthorized) … BOT_SECRET бота: len=…, sha256[:8]=…`.
+Админ-команды при 401 отвечают подсказкой про `BOT_SECRET` вместо голого `unauthorized`.
+При старте бот сам делает лёгкую проверку (`POST /api/v1/lookup {"telegram_user_id":0}`) и пишет в лог
+`проверка X-Bot-Secret: OK` или `401 unauthorized — BOT_SECRET бота (…) НЕ совпадает с секретом Worker`.
+
 ## Env Render
 
 | Переменная | Обязательно | Значение |
 |---|---|---|
 | `BOT_TOKEN` | да | токен от @BotFather |
 | `WORKER_URL` | да | `https://<worker>` (например `https://totally-api.<subdomain>.workers.dev` или `https://api.<домен>`) |
-| `BOT_SECRET` | да | тот же `BOT_SECRET`, что в Worker (`wrangler secret put BOT_SECRET`) |
+| `BOT_SECRET` | да | **точно тот же** `BOT_SECRET`, что в Worker (`wrangler secret put BOT_SECRET`); иначе все бот-эндпоинты → 401 unauthorized |
 | `ADMIN_USER_ID` | да | ваш Telegram ID (несколько — через запятую) |
 | `STARS_PRICE_STANDARD` | нет | `150` |
 | `STARS_PRICE_PRO` | нет | `700` |
@@ -80,7 +121,7 @@ bot/
 ```bash
 cd Server/bot
 pip install -r requirements.txt
-python selftest.py        # 32 проверки без сети
+python selftest.py        # 52 проверки без сети
 BOT_TOKEN=… WORKER_URL=http://127.0.0.1:8787 BOT_SECRET=dev-bot-secret ADMIN_USER_ID=… python bot.py
 ```
 Для отладки без Telegram можно направить `WORKER_URL` на локальный mock:
@@ -94,7 +135,9 @@ BOT_TOKEN=… WORKER_URL=http://127.0.0.1:8787 BOT_SECRET=dev-bot-secret ADMIN_U
   лаунчер всегда последняя (новый релиз в Pages → бот сразу отправляет новую ссылку).
 - Ошибки Worker: сеть/5xx — до 3 попыток с паузой; 409 `duplicate_charge` — показываем уже выданный
   ключ; прочие — сообщение пользователю + уведомление админу.
-- Логи — stdout Render; ключи и `BOT_TOKEN`/`BOT_SECRET` не печатаются.
+- Логи — stdout Render; ключи и `BOT_TOKEN`/`BOT_SECRET` не печатаются (только отпечаток секрета: длина + sha256[:8]).
+- Все вызовы Worker (`generate`, `reset_hwid`, `revoke`, `unban`, `refund`, `lookup`, `stats`, `sales`) идут
+  через `api._request` с заголовком `X-Bot-Secret`; `latest.json` — публичный, без секрета, с проверкой подписи.
 - Render Free засыпает после ~15 минут без HTTP-трафика. Long polling держит процесс живым только пока
   в него идут обновления Telegram; если бот «молчит» — его усыпят до следующего запроса к `https://<service>.onrender.com/health`.
   Для стабильной работы либо пингуйте `/health` внешним мониторингом, либо держите сервис на платном инстансе.
