@@ -181,6 +181,22 @@ check("обычная ошибка в админ-команде: код и со�
 check("INFO_TEXT не обещает ссылку без ключа",
       "Скачать лаунчер" in config.INFO_TEXT and "активен" in config.INFO_TEXT)
 
+print("10. Поддержка и админ-выдача ключа (любые дни)")
+check("тег поддержки @totally_supp", config.SUPPORT_HANDLE == "@totally_supp" and config.SUPPORT_URL == "https://t.me/totally_supp",
+      f"{config.SUPPORT_HANDLE} / {config.SUPPORT_URL}")
+_all_texts = " ".join(str(getattr(config, n, "")) for n in (
+    "START_TEXT", "INFO_TEXT", "STATUS_NO_KEY_TEXT", "STATUS_ERROR_TEXT", "LAUNCHER_TEXT",
+    "LAUNCHER_UNAVAILABLE_TEXT", "STATUS_CONFIG_ERROR_TEXT", "ADMIN_CONFIG_ERROR_TEXT"))
+check("в текстах нет старого тега totally_support и «распакуйте архив»",
+      "totally_support" not in _all_texts and "распак" not in _all_texts.lower())
+kb_plans = bot._agen_plans_kb()
+check("мастер /gen: выбор тарифа", len(kb_plans.inline_keyboard) >= 2
+      and any((b.callback_data or "").startswith("agen:plan:") for row in kb_plans.inline_keyboard for b in row))
+kb_days = bot._agen_days_kb()
+days_cb = [b.callback_data for row in kb_days.inline_keyboard for b in row]
+check("мастер /gen: пресеты дней + «своё число»", "agen:days:custom" in days_cb and "agen:days:1" in days_cb and "agen:days:30" in days_cb)
+check("в тексте выдачи лаунчера — готовый .exe", ".exe" in config.LAUNCHER_TEXT and "Скачать лаунчер" in config.LAUNCHER_TEXT)
+
 print("")
 print(f"BOT SELFTEST: {'PASS' if failed == 0 else 'FAIL'} ({passed} pass, {failed} fail)")
 sys.exit(0 if failed == 0 else 1)

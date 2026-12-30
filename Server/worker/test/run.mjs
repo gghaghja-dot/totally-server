@@ -311,6 +311,41 @@ console.log("7. lookup / refund / stats / sales");
     check("sales без секрета -> 401", slNo.status === 401);
 }
 
+console.log("7b. повторная покупка продлевает существующий ключ");
+{
+    const b1 = await call("POST", "/api/v1/generate", {
+        headers: BOT,
+        body: { order_id: "ext-1", telegram_user_id: 888, plan: "RegionRP Standard", duration_days: 30, stars_amount: 150, payment_charge_id: "charge-ext-1" },
+    });
+    check("первая покупка: новый ключ, extended=false", b1.status === 200 && b1.json.ok === true && b1.json.extended === false, JSON.stringify(b1.json));
+    const exp1 = Date.parse(b1.json.expires_at) / 1000;
+    const b2 = await call("POST", "/api/v1/generate", {
+        headers: BOT,
+        body: { order_id: "ext-2", telegram_user_id: 888, plan: "RegionRP Standard", duration_days: 30, stars_amount: 150, payment_charge_id: "charge-ext-2" },
+    });
+    const exp2 = Date.parse(b2.json.expires_at) / 1000;
+    check("вторая покупка: тот же ключ, extended=true", b2.status === 200 && b2.json.extended === true && b2.json.key === b1.json.key, JSON.stringify(b2.json));
+    check("срок прибавлен (+30 дней к текущему), а не начат заново", Math.abs((exp2 - exp1) - 30 * 86400) <= 2, `delta=${exp2 - exp1}`);
+    const lk = await call("POST", "/api/v1/lookup", { headers: BOT, body: { telegram_user_id: 888 } });
+    check("lookup: тот же ключ, 2 заказа", lk.status === 200 && lk.json.license.key === b1.json.key && lk.json.orders.length === 2, `orders=${lk.json.orders && lk.json.orders.length}`);
+    const licRow = db.prepare("SELECT COUNT(*) AS n FROM licenses WHERE key = ?").get(b1.json.key);
+    const ordRow = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE telegram_user_id = 888").get();
+    check("ключ один, заказов два", licRow.n === 1 && ordRow.n === 2);
+    const g3 = await call("POST", "/api/v1/generate", {
+        headers: BOT,
+        body: { order_id: "manual-ext", telegram_user_id: 888, plan: "RegionRP Pro", duration_days: 7, stars_amount: 0, source: "manual" },
+    });
+    const exp3 = Date.parse(g3.json.expires_at) / 1000;
+    check("ручная выдача активному пользователю тоже продлевает (+7 дней)", g3.status === 200 && g3.json.extended === true && g3.json.key === b1.json.key && Math.abs((exp3 - exp2) - 7 * 86400) <= 2);
+
+    const rf1 = await call("POST", "/api/v1/refund", { headers: BOT, body: { payment_charge_id: "charge-ext-1" } });
+    const licAfter = db.prepare("SELECT status, expires_at FROM licenses WHERE key = ?").get(b1.json.key);
+    check("возврат одного из заказов: ключ активен, срок уменьшен на 30 дней",
+        rf1.status === 200 && rf1.json.status === "active" && licAfter.status === "active"
+        && Math.abs((exp3 - Number(licAfter.expires_at)) - 30 * 86400) <= 2,
+        `status=${licAfter.status} delta=${exp3 - Number(licAfter.expires_at)}`);
+}
+
 console.log("8. события в D1");
 {
     const names = new Set(db.prepare("SELECT DISTINCT event FROM events").all().map((r) => r.event));

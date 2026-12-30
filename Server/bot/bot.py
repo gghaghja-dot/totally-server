@@ -393,7 +393,8 @@ async def on_pre_checkout(q: PreCheckoutQuery) -> None:
         await q.answer(ok=False, error_message="Тариф изменился. Выберите тариф заново в разделе «Покупка».")
 
 
-async def send_key(message: Message, key: str, expires_at: str | None, plan_title: str | None) -> None:
+async def send_key(message: Message, key: str, expires_at: str | None, plan_title: str | None,
+                   extended: bool = False) -> None:
     url = await launcher_url()
     rows = []
     cb = copy_button(key)
@@ -402,7 +403,7 @@ async def send_key(message: Message, key: str, expires_at: str | None, plan_titl
     rows.append([InlineKeyboardButton(text="Скачать лаунчер", url=url)])
     rows.append([InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL)])
     lines = [
-        "Оплата получена — ключ готов.",
+        "Оплата получена — срок действия ключа продлён." if extended else "Оплата получена — ключ готов.",
         "",
         f"Ключ: <code>{html.escape(key)}</code>",
     ]
@@ -412,7 +413,7 @@ async def send_key(message: Message, key: str, expires_at: str | None, plan_titl
         f"Действует до: {fmt_date(expires_at)}",
         "",
         "Как запустить:",
-        "1. Скачайте лаунчер по кнопке ниже и распакуйте архив.",
+        "1. Скачайте лаунчер по кнопке ниже — это готовый TotallyLauncher.exe.",
         "2. Запустите TotallyLauncher.exe и введите ключ.",
         "3. Запустите игру и нажмите «Запустить чит» в лаунчере.",
         "4. В игре нажмите INSERT — откроется меню.",
@@ -451,8 +452,8 @@ async def on_successful_payment(message: Message) -> None:
     )
 
     if res.get("ok"):
-        log.info("ключ выдан: user=%s plan=%s charge=%s", user.id, plan["id"], charge)
-        await send_key(message, res["key"], res.get("expires_at"), plan["title"])
+        log.info("ключ выдан: user=%s plan=%s charge=%s extended=%s", user.id, plan["id"], charge, res.get("extended"))
+        await send_key(message, res["key"], res.get("expires_at"), plan["title"], bool(res.get("extended")))
         return
 
     if res.get("error") == "duplicate_charge":
@@ -505,26 +506,38 @@ async def cmd_id(message: Message) -> None:
 
 # ------------------------------------------------------------------ админка
 
-@router.message(Command("gen"), IsAdmin())
-async def cmd_gen(message: Message, command: CommandObject) -> None:
-    args = (command.args or "").split()
-    if len(args) < 3:
-        await message.answer("Использование: <code>/gen &lt;standard|pro&gt; &lt;дней&gt; &lt;user_id&gt; [заметка]</code>")
-        return
-    plan = config.PLANS_BY_ID.get(args[0].lower())
-    if plan is None:
-        await message.answer("Тариф: <code>standard</code> или <code>pro</code>")
-        return
-    try:
-        days = int(args[1])
-        user_id = int(args[2])
-    except ValueError:
-        await message.answer("Дни и user_id должны быть числами.")
-        return
-    if days <= 0 or days > 3650:
-        await message.answer("Некорректное число дней.")
-        return
-    note = " ".join(args[3:]) or None
+# ------------------------------------------------------------------ админка: выдача ключа
+
+# Пошаговая выдача ключа: /gen → тариф → дни (пресеты или своё число) → user_id.
+# Дни — любые от 1 до 3650. Если у пользователя уже есть активный ключ, Worker не создаёт
+# второй, а продлевает существующий (срок прибавляется к текущему).
+ADMIN_GEN: dict[int, dict] = {}
+ADMIN_DAY_PRESETS = [1, 3, 7, 14, 30, 60, 90, 180, 365]
+
+
+class InAdminGen(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        return message.from_user is not None and message.from_user.id in ADMIN_GEN
+
+
+def _agen_plans_kb() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"{p['title']} ({p['days']} дн.)", callback_data=f"agen:plan:{p['id']}")]
+        for p in config.PLANS
+    ]
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data="agen:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _agen_days_kb() -> InlineKeyboardMarkup:
+    btns = [InlineKeyboardButton(text=f"{d} дн.", callback_data=f"agen:days:{d}") for d in ADMIN_DAY_PRESETS]
+    rows = [btns[i:i + 3] for i in range(0, len(btns), 3)]
+    rows.append([InlineKeyboardButton(text="Своё число дней…", callback_data="agen:days:custom")])
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data="agen:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _issue_manual_key(message: Message, plan: dict, days: int, user_id: int, note: str | None = None) -> None:
     res = await api.generate(
         order_id=f"manual-{uuid.uuid4()}",
         user_id=user_id,
@@ -540,13 +553,166 @@ async def cmd_gen(message: Message, command: CommandObject) -> None:
     if not res.get("ok"):
         await message.answer(admin_error_text(res))
         return
+    extended = bool(res.get("extended"))
+    head = "Ключ продлён (срок прибавлен к текущему):" if extended else "Ключ выдан:"
+    extra = "Прибавлено дней: " if extended else "Срок: "
     await message.answer(
-        "Ключ выдан:\n"
+        f"{head}\n"
         f"<code>{html.escape(res['key'])}</code>\n"
-        f"Тариф: {html.escape(plan['title'])}, {days} дн.\n"
+        f"Тариф: {html.escape(plan['title'])}\n"
+        f"{extra}{days} дн.\n"
         f"До: {fmt_date(res.get('expires_at'))}\n"
         f"User ID: <code>{user_id}</code>"
     )
+
+
+@router.message(Command("gen"), IsAdmin())
+async def cmd_gen(message: Message, command: CommandObject) -> None:
+    args = (command.args or "").split()
+    if not args:
+        ADMIN_GEN[message.from_user.id] = {"step": "plan"}
+        await message.answer(
+            "Выдача ключа.\n\n"
+            "Шаг 1/3 — выберите тариф:",
+            reply_markup=_agen_plans_kb(),
+        )
+        return
+    # прямая форма: /gen <standard|pro> <дней> <user_id> [заметка] — дней любое от 1 до 3650
+    if len(args) < 3:
+        await message.answer(
+            "Использование:\n"
+            "<code>/gen</code> — пошаговая выдача (тариф → дни → user_id)\n"
+            "<code>/gen &lt;standard|pro&gt; &lt;дней&gt; &lt;user_id&gt; [заметка]</code> — сразу, дней любое (1–3650)"
+        )
+        return
+    plan = config.PLANS_BY_ID.get(args[0].lower())
+    if plan is None:
+        await message.answer("Тариф: <code>standard</code> или <code>pro</code>")
+        return
+    try:
+        days = int(args[1])
+        user_id = int(args[2])
+    except ValueError:
+        await message.answer("Дни и user_id должны быть числами.")
+        return
+    if days <= 0 or days > 3650:
+        await message.answer("Число дней должно быть от 1 до 3650.")
+        return
+    note = " ".join(args[3:]) or None
+    await _issue_manual_key(message, plan, days, user_id, note)
+
+
+@router.callback_query(F.data.startswith("agen:"))
+async def on_admin_gen_cb(cb: CallbackQuery) -> None:
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Нет доступа.", show_alert=True)
+        return
+    parts = (cb.data or "").split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    if action == "cancel":
+        ADMIN_GEN.pop(cb.from_user.id, None)
+        try:
+            await cb.message.edit_text("Выдача ключа отменена.")
+        except Exception:  # noqa: BLE001
+            pass
+        await cb.answer()
+        return
+    if action == "plan" and len(parts) > 2:
+        plan = config.PLANS_BY_ID.get(parts[2])
+        if not plan:
+            await cb.answer("Тариф не найден", show_alert=True)
+            return
+        ADMIN_GEN[cb.from_user.id] = {"step": "days", "plan": plan["id"]}
+        try:
+            await cb.message.edit_text(
+                f"Тариф: {html.escape(plan['title'])}.\n\n"
+                "Шаг 2/3 — сколько дней выдать? Выберите пресет или нажмите «Своё число дней…».",
+                reply_markup=_agen_days_kb(),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        await cb.answer()
+        return
+    if action == "days" and len(parts) > 2:
+        st = ADMIN_GEN.get(cb.from_user.id) or {}
+        plan = config.PLANS_BY_ID.get(str(st.get("plan", "")))
+        if not plan:
+            await cb.answer("Начните заново: /gen", show_alert=True)
+            return
+        val = parts[2]
+        if val == "custom":
+            ADMIN_GEN[cb.from_user.id] = {"step": "custom_days", "plan": plan["id"]}
+            try:
+                await cb.message.edit_text(
+                    f"Тариф: {html.escape(plan['title'])}.\n\n"
+                    "Введите количество дней числом (любое от 1 до 3650):"
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            await cb.answer()
+            return
+        try:
+            days = int(val)
+        except ValueError:
+            await cb.answer("Некорректное число дней", show_alert=True)
+            return
+        if days <= 0 or days > 3650:
+            await cb.answer("Число дней должно быть от 1 до 3650", show_alert=True)
+            return
+        ADMIN_GEN[cb.from_user.id] = {"step": "user_id", "plan": plan["id"], "days": days}
+        try:
+            await cb.message.edit_text(
+                f"Тариф: {html.escape(plan['title'])}, {days} дн.\n\n"
+                "Шаг 3/3 — отправьте Telegram ID пользователя числом.\n"
+                "Если ключ без получателя — отправьте 0."
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        await cb.answer()
+        return
+    await cb.answer()
+
+
+@router.message(IsAdmin(), InAdminGen(), F.text, ~F.text.startswith("/"))
+async def on_admin_gen_input(message: Message) -> None:
+    uid = message.from_user.id
+    st = ADMIN_GEN.get(uid)
+    if not st:
+        return
+    plan = config.PLANS_BY_ID.get(str(st.get("plan", "")))
+    if not plan:
+        ADMIN_GEN.pop(uid, None)
+        await message.answer("Тариф не найден — начните заново: /gen")
+        return
+    text = (message.text or "").strip()
+    if st.get("step") == "custom_days":
+        try:
+            days = int(text)
+        except ValueError:
+            await message.answer("Введите целое число дней (от 1 до 3650).")
+            return
+        if days <= 0 or days > 3650:
+            await message.answer("Число дней должно быть от 1 до 3650.")
+            return
+        ADMIN_GEN[uid] = {"step": "user_id", "plan": plan["id"], "days": days}
+        await message.answer(
+            f"Тариф: {html.escape(plan['title'])}, {days} дн.\n\n"
+            "Шаг 3/3 — отправьте Telegram ID пользователя числом.\n"
+            "Если ключ без получателя — отправьте 0."
+        )
+        return
+    if st.get("step") == "user_id":
+        try:
+            user_id = int(text)
+        except ValueError:
+            await message.answer("Telegram ID должен быть числом. Попробуйте ещё раз или введите /gen для отмены.")
+            return
+        days = int(st.get("days", 0))
+        ADMIN_GEN.pop(uid, None)
+        await _issue_manual_key(message, plan, days, user_id)
+        return
+    # шаг "plan" или "days" — ждём нажатия на кнопку
+    await message.answer("Выберите вариант на кнопках выше или введите /gen заново.")
 
 
 @router.message(Command("revoke"), IsAdmin())

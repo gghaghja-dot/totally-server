@@ -55,7 +55,7 @@ npx wrangler deploy
 ## Локальная проверка
 
 ```bash
-cd Server/worker && node test/run.mjs    # Node 22+: 69 проверок, D1 = node:sqlite, Pages = заглушка
+cd Server/worker && node test/run.mjs    # Node 22+: 76 проверок, D1 = node:sqlite, Pages = заглушка
 ```
 Проверяются: подпись всех ответов, verify (200/401/403/400/expired/banned/hwid_mismatch),
 гонка двух verify с разными HWID, generate + дубли charge/order, reset_hwid/revoke/unban/refund,

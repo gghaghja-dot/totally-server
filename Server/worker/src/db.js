@@ -55,6 +55,35 @@ export async function setStatus(env, key, status) {
     return changesOf(res) > 0;
 }
 
+// Активная лицензия пользователя (по последнему оплаченному заказу) — для продления при повторной покупке.
+export async function findActiveLicenseByUser(env, userId, now) {
+    return await env.DB
+        .prepare(`SELECT l.key, l.plan, l.status, l.expires_at, l.hwid, l.created_at, l.activated_at, l.note, l.source
+                  FROM licenses l JOIN orders o ON o.license_key = l.key
+                  WHERE o.telegram_user_id = ? AND o.status = 'paid' AND l.status = 'active'
+                    AND (l.expires_at IS NULL OR l.expires_at > ?)
+                  ORDER BY o.purchased_at DESC, o.created_at DESC LIMIT 1`)
+        .bind(userId, now)
+        .first();
+}
+
+// Продление: expires_at = max(текущий срок, now) + addSec (атомарно, в одном UPDATE).
+export async function extendLicense(env, key, now, addSec, plan) {
+    const res = await env.DB
+        .prepare("UPDATE licenses SET expires_at = MAX(COALESCE(expires_at, ?), ?) + ?, plan = ? WHERE key = ? AND status = 'active'")
+        .bind(now, now, addSec, plan, key)
+        .run();
+    return changesOf(res) > 0;
+}
+
+export async function setExpires(env, key, expiresAt) {
+    const res = await env.DB
+        .prepare("UPDATE licenses SET expires_at = ? WHERE key = ?")
+        .bind(expiresAt, key)
+        .run();
+    return changesOf(res) > 0;
+}
+
 // ------------------------------------------------------------------ orders
 const ORDER_COLS = "order_id, telegram_user_id, telegram_username, telegram_first_name, stars_amount, plan, duration_days, purchased_at, expires_at, license_key, payment_charge_id, status";
 

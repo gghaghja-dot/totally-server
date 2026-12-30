@@ -40,6 +40,7 @@ REPO = SERVER.parent                            # F:/VES
 
 DEFAULT_DLL = REPO / "чит" / "build" / "region_cheat.dll"
 DEFAULT_LAUNCHER = REPO / "Launcher" / "build" / "TotallyLauncher.exe"
+LAUNCHER_CONFIG_HPP = REPO / "Launcher" / "src" / "config.hpp"
 DEFAULT_OUT = SERVER / "pages-files"
 DEFAULT_RELEASES = HERE / "releases"
 DEFAULT_BASE_URL = "https://totally-files.pages.dev"
@@ -50,11 +51,12 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 LAUNCHER_README = (
     "Totally Launcher\r\n"
     "=================\r\n\r\n"
-    "1. Распакуйте архив и запустите TotallyLauncher.exe (DLL чита уже вшита в exe, отдельный файл не нужен).\r\n"
+    "1. Запустите TotallyLauncher.exe (DLL чита уже вшита в exe, отдельный файл не нужен).\r\n"
     "2. Введите ключ из бота и нажмите «Войти».\r\n"
     "3. Запустите игру, затем нажмите «Запустить чит» в лаунчере.\r\n"
     "4. В игре нажмите INSERT — откроется меню.\r\n\r\n"
-    "Обновления лаунчер загружает сам при запуске.\r\n"
+    "Настройки, лицензия и логи лежат в папке config рядом с лаунчером.\r\n"
+    "Обновления лаунчер ставит сам при запуске (скачивает новый exe, заменяет себя и перезапускается).\r\n"
 )
 
 # Метка в exe (extern "C" g_totally_embed_marker из Launcher/src/core/embed.cpp):
@@ -106,6 +108,18 @@ def read_previous_latest(out_dir: Path) -> dict:
         return {}
 
 
+def read_launcher_version_from_source() -> str | None:
+    """Версия лаунчера из Launcher/src/config.hpp (kLauncherVersion) — чтобы не забывать --launcher-version."""
+    if not LAUNCHER_CONFIG_HPP.is_file():
+        return None
+    try:
+        text = LAUNCHER_CONFIG_HPP.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None
+    m = re.search(r'kLauncherVersion\s*=\s*"(\d+\.\d+\.\d+)"', text)
+    return m.group(1) if m else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Сборка pages-files/ для Cloudflare Pages (Totally)")
     ap.add_argument("--dll", default=str(DEFAULT_DLL), help="путь к region_cheat.dll")
@@ -113,13 +127,17 @@ def main() -> int:
     ap.add_argument("--notes", action="append", default=[], help="строка списка изменений (можно несколько раз)")
     ap.add_argument("--min-version", default="1.0.0", help="минимальная версия лаунчера (по умолчанию 1.0.0)")
     ap.add_argument("--launcher", default=str(DEFAULT_LAUNCHER), help="путь к TotallyLauncher.exe")
-    ap.add_argument("--launcher-version", default="1.0.0", help="версия лаунчера для дистрибутива")
+    ap.add_argument("--launcher-version", default=None,
+                    help="версия лаунчера (по умолчанию берётся kLauncherVersion из Launcher/src/config.hpp)")
     ap.add_argument("--skip-launcher", action="store_true", help="не пересобирать дистрибутив лаунчера")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="production URL проекта Pages")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="папка pages-files (что загружать в Pages)")
     ap.add_argument("--releases-dir", default=str(DEFAULT_RELEASES), help="куда сохранять копии latest.json")
     ap.add_argument("--no-dll-copy", action="store_true", help="не класть region_cheat.dll рядом с zip")
     args = ap.parse_args()
+
+    if args.launcher_version is None:
+        args.launcher_version = read_launcher_version_from_source() or "1.0.0"
 
     if not SEMVER_RE.match(args.version):
         raise SystemExit(f"Ошибка: --version должен быть semver MAJOR.MINOR.PATCH, получено: {args.version!r}")
@@ -164,6 +182,7 @@ def main() -> int:
         (ver_dir / "region_cheat.dll").write_bytes(dll_bytes)
 
     cheat_url = f"{base_url}/files/v{ver}/{zip_name}"
+    dll_url = None if args.no_dll_copy else f"{base_url}/files/v{ver}/region_cheat.dll"
 
     # ---- 3. дистрибутив лаунчера
     prev = read_previous_latest(out_dir)
@@ -216,7 +235,7 @@ def main() -> int:
         )
 
     # ---- 4. latest.json
-    notes = args.notes or ["Обновление чита"]
+    # «что нового» в обновлениях не пишем: notes пустой (поле оставлено для совместимости)
     latest = {
         "version": ver,
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -224,7 +243,8 @@ def main() -> int:
         "sha256": zip_sha,
         "size": len(zip_bytes),
         "dll_sha256": dll_sha,
-        "notes": notes,
+        "dll_url": dll_url,
+        "notes": list(args.notes),
         "min_version": args.min_version,
         "launcher": launcher_block,
     }

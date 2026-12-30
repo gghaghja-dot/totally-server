@@ -16,44 +16,47 @@ pages/
 ```
 latest.json                                          # корень: манифест обновления (без подписи; Worker подписывает на лету)
 files/v1.1.1/region_cheat-1.1.1.zip                  # zip (ZIP_STORED) с region_cheat.dll
-files/v1.1.1/region_cheat.dll                        # копия DLL (для справки/прямых ссылок)
-files/launcher/TotallyLauncher-1.0.0.exe             # лаунчер напрямую (бот отдаёт ссылку на него)
-files/launcher/TotallyLauncher-1.0.0.zip             # запасной дистрибутив: exe + README.txt (DLL вшита в exe)
+files/v1.1.1/region_cheat.dll                        # копия DLL (прямая ссылка dll_url для обновления чита)
+files/launcher/TotallyLauncher-1.0.1.exe             # лаунчер напрямую (бот отдаёт ссылку на него; launcher.url)
+files/launcher/TotallyLauncher-1.0.1.zip             # запасной дистрибутив: exe + README.txt (DLL вшита в exe)
 ```
 
 `latest.json`:
 ```json
 {
   "version": "1.1.1",
-  "published_at": "2026-12-30T09:53:30Z",
+  "published_at": "2026-12-30T10:16:28Z",
   "url": "https://totally-files.pages.dev/files/v1.1.1/region_cheat-1.1.1.zip",
   "sha256": "<sha256 zip>",
   "size": 4785885,
   "dll_sha256": "<sha256 region_cheat.dll>",
-  "notes": ["..."],
+  "dll_url": "https://totally-files.pages.dev/files/v1.1.1/region_cheat.dll",
+  "notes": [],
   "min_version": "1.0.0",
   "launcher": {
-    "version": "1.0.0",
-    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.exe",
+    "version": "1.0.1",
+    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.1.exe",
     "sha256": "<sha256 exe>",
-    "size": 7480513,
-    "zip_url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.zip",
+    "size": 7520797,
+    "zip_url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.1.zip",
     "zip_sha256": "<sha256 zip>",
-    "zip_size": 7481293
+    "zip_size": 7521749
   }
 }
 ```
 `launcher.url` — **прямая ссылка на .exe** последней версии лаунчера: её берёт бот при выдаче ключа
-(кнопка «Скачать лаунчер» отдаёт файл сразу, без распаковки zip). `launcher.zip_url` — запасной zip
-(в нём exe + README.txt; DLL вшита в exe как RCDATA-ресурс `TOTALLY_DLL`, если в exe есть маркер
-`TOTALLY_DLL_EMBEDDED_v1`). `dll_sha256` — SHA-256 актуальной DLL (внутри zip чита), его же отдаёт
-Worker в `/verify`.
+(кнопка «Скачать лаунчер» отдаёт файл сразу, без распаковки zip). `launcher.version` — версия
+лаунчера (берётся из `Launcher/src/config.hpp` автоматически): если она больше версии запущенного
+exe, лаунчер сам скачивает новый exe, сверяет `sha256`, заменяет себя и перезапускается.
+`dll_sha256` / `dll_url` — SHA-256 и прямая ссылка на актуальную `region_cheat.dll`: если SHA-256
+локальной DLL (вшитой в exe или лежащей рядом) не совпадает с манифестом, лаунчер скачивает DLL
+по `dll_url` и кладёт рядом с собой. «Что нового» (`notes`) не отображается — список пустой.
 
 ## Сборка
 
 ```bash
 cd Server
-python pages/publish.py --version 1.1.0 --notes "Улучшен Silent Aim" --notes "Исправлен Anim Break"
+python pages/publish.py --version 1.1.1
 ```
 
 Аргументы:
@@ -61,11 +64,11 @@ python pages/publish.py --version 1.1.0 --notes "Улучшен Silent Aim" --no
 | Аргумент | По умолчанию | Назначение |
 |---|---|---|
 | `--version` | (обязателен) | версия чита, semver `MAJOR.MINOR.PATCH` |
-| `--notes` | `Обновление чита` | строка списка изменений (можно несколько раз) |
+| `--notes` | пусто | не используется: «что нового» в обновлениях не пишется (поле `notes` пустое) |
 | `--dll` | `чит/build/region_cheat.dll` | исходная DLL |
 | `--min-version` | `1.0.0` | минимальная версия лаунчера (ниже — `launcher_too_old`) |
 | `--launcher` | `Launcher/build/TotallyLauncher.exe` | exe лаунчера для дистрибутива |
-| `--launcher-version` | `1.0.0` | версия лаунчера в `files/launcher/TotallyLauncher-<ver>.exe/.zip` |
+| `--launcher-version` | из `Launcher/src/config.hpp` | версия лаунчера (`kLauncherVersion`) в `files/launcher/TotallyLauncher-<ver>.exe/.zip` |
 | `--skip-launcher` | — | не пересобирать дистрибутив (секция `launcher` остаётся из прошлого `latest.json`) |
 | `--base-url` | `https://totally-files.pages.dev` | production URL Pages |
 | `--out` | `Server/pages-files` | папка, которую загружаем в Pages |
@@ -92,7 +95,7 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 Проверка:
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
-curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.exe   # 200, application/octet-stream
+curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.1.exe   # 200, application/octet-stream
 curl -sI https://totally-files.pages.dev/files/v1.1.1/region_cheat-1.1.1.zip       # 200, application/zip
 curl -s https://<worker>/api/v1/latest.json                                    # то же тело + X-Signature
 ```
@@ -100,7 +103,7 @@ curl -s https://<worker>/api/v1/latest.json                                    #
 ## Обновление чита (обычный цикл)
 
 1. Пересобрать `чит/build/region_cheat.dll`.
-2. `python pages/publish.py --version 1.2.0 --notes "..."`
+2. `python pages/publish.py --version 1.2.0`
 3. Загрузить `pages-files/` в Pages (A или B).
 4. Всё: Worker отдаёт подписанный `latest.json` (свежесть ≤ 1 мин из-за кэша Worker),
    лаунчер видит обновление и `dll_sha256`, бот отправляет новую ссылку на лаунчер.

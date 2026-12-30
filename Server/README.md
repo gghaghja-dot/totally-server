@@ -65,7 +65,7 @@ npx wrangler deploy
 curl https://<worker>/health     # 200 + X-Signature
 ```
 Свой домен (опционально): `routes = [{ pattern = "api.<домен>", custom_domain = true }]` в `wrangler.toml`.
-Локальный прогон без Cloudflare: `node test/run.mjs` (68 проверок, D1 через node:sqlite, Pages — заглушка).
+Локальный прогон без Cloudflare: `node test/run.mjs` (76 проверок, D1 через node:sqlite, Pages — заглушка).
 
 ### 4. Файлы в Cloudflare Pages
 ```bash
@@ -87,16 +87,24 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 `latest.json`), `SUPPORT_URL`, `CHANNEL_URL`. Build: `pip install -r requirements.txt`, Start: `python bot.py`.
 Подробности — `bot/README.md`.
 
-## Как выпускать обновление чита
+## Как выпускать обновление чита / лаунчера
 
-1. Собрать `чит/build/region_cheat.dll` (новый `-O2 -s`).
-2. `python pages/publish.py --version 1.2.0 --notes "..." --notes "..."` — пересоберёт zip чита,
-   дистрибутив лаунчера и `latest.json` (`dll_sha256`, `sha256`, `size`, `launcher.url`).
+1. Собрать `чит/build/region_cheat.dll` (новый `-O2 -s`). Для обновления самого лаунчера —
+   поднять `kLauncherVersion` в `Launcher/src/config.hpp` и собрать `bash Launcher/build.sh`.
+2. `python pages/publish.py --version 1.2.0` — пересоберёт zip чита, прямую DLL (`dll_url`),
+   `TotallyLauncher-<ver>.exe/.zip` (версия лаунчера берётся из `config.hpp`) и `latest.json`
+   (`dll_sha256`, `dll_url`, `sha256`, `size`, `launcher.version/url/sha256`). «Что нового» (`notes`) не пишется.
 3. Загрузить `pages-files/` в Pages (drag-and-drop или `wrangler pages deploy`).
-4. Готово: Worker отдаёт новый подписанный `latest.json`; лаунчер при запуске видит новую версию,
-   скачивает zip, сверяет SHA-256 и `dll_sha256`; бот при следующей оплате отправит новую ссылку
-   на лаунчер (`launcher.url`). Старые файлы в `files/` можно не удалять (откат = вернуть старый
-   `latest.json` из `pages/releases/`).
+4. Готово: Worker отдаёт новый подписанный `latest.json`; лаунчер при запуске сам проверяет:
+   - `launcher.version` > его версии → скачивает новый exe по `launcher.url`, сверяет SHA-256,
+     заменяет себя (`exe.old` → новый exe) и перезапускается (`--updated`);
+   - SHA-256 локальной DLL (вшитой или `region_cheat.dll` рядом) != `dll_sha256` → скачивает DLL
+     по `dll_url`, сверяет SHA-256 и кладёт `region_cheat.dll` рядом с лаунчером (или в папку чита);
+   - всё совпадает → «У вас последняя версия». Бот при оплате отправляет новую ссылку на лаунчер.
+   Старые файлы в `files/` можно не удалять (откат = вернуть старый `latest.json` из `pages/releases/`).
+
+Настройки, лицензия, логи и загрузки лаунчера хранятся в папке `config` рядом с `TotallyLauncher.exe`
+(если писать туда нельзя — `%APPDATA%\Totally Launcher`).
 
 ## Секреты
 
@@ -173,12 +181,15 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 иначе DLL извлекается из ресурса в `%TEMP%\region_cheat.dll` (SHA-256 по байтам ресурса сверяется до
 записи, `DELETE_ON_CLOSE`), внедряется и удаляется после выхода игры / при следующем запуске лаунчера.
 Обновление чита = новый exe лаунчера: после смены DLL пересобрать лаунчер (`bash build.sh`) и
-опубликовать (`publish.py --version <ver>`); `latest.json` по-прежнему несёт `dll_sha256` актуальной DLL.
+опубликовать (`publish.py --version <ver>`); старый лаунчер сам скачает новый exe, заменит себя и
+перезапустится (см. «Как выпускать обновление»). `latest.json` по-прежнему несёт `dll_sha256`
+актуальной DLL. Повторная покупка/выдача при активном ключе не создаёт второй ключ, а продлевает
+существующий (`POST /api/v1/generate` возвращает `extended: true`, срок прибавляется к текущему).
 
 ## Локальные проверки (без Cloudflare)
 
 ```bash
-cd Server/worker && node test/run.mjs      # Worker: 68 проверок (D1=node:sqlite, Pages=заглушка)
+cd Server/worker && node test/run.mjs      # Worker: 76 проверок (D1=node:sqlite, Pages=заглушка)
 cd Server/bot && python selftest.py        # бот: 24 проверки (тарифы, подписи, клавиатуры)
 cd Server && python pages/publish.py --version 1.1.0 --notes "..."   # сборка pages-files/
 cd Server/mock && python server.py --reset # mock для лаунчера (порт 8787)

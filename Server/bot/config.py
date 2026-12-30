@@ -30,8 +30,8 @@ ADMIN_IDS: list[int] = _admins(os.getenv("ADMIN_USER_ID", ""))
 # Если пуст — бот доверяет ответу Worker по HTTPS (подпись не проверяется).
 PUBLIC_KEY_HEX = os.getenv("PUBLIC_KEY_HEX", "").strip().lower()
 
-SUPPORT_HANDLE = os.getenv("SUPPORT_HANDLE", "@totally_support")
-SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/totally_support")
+SUPPORT_HANDLE = os.getenv("SUPPORT_HANDLE", "@totally_supp")
+SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/totally_supp")
 CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/totally_cheat")
 # Запасная ссылка на лаунчер, если latest.json недоступен (обычно не используется —
 # актуальная ссылка берётся из latest.json, секция launcher.url).
@@ -90,7 +90,7 @@ INFO_TEXT = (
     "1. Купите ключ в разделе «Покупка» — он придёт в этот чат сразу после оплаты.\n"
     "2. Скачайте лаунчер: кнопка «Скачать лаунчер» появится в сообщении с ключом, "
     "в разделе «Статус» и отдельной кнопкой «Лаунчер» в меню — пока ключ активен.\n"
-    "3. Распакуйте архив и запустите TotallyLauncher.exe.\n"
+    "3. Запустите TotallyLauncher.exe (скачивается готовым exe, DLL чита уже внутри).\n"
     "4. Введите ключ — лаунчер проверит его и запомнит.\n"
     "5. Запустите игру и нажмите «Запустить чит» в лаунчере.\n"
     "6. В игре нажмите INSERT — откроется меню.\n\n"

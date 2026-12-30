@@ -357,15 +357,35 @@ async function handleGenerate(request, env) {
         return err(env, 409, "duplicate_order", "Заказ уже обработан", { order_id: existing.order_id });
 
     const now = nowSec();
-    const expires = now + days * 86400;
 
+    // Повторная покупка / выдача при активном ключе: не создаём второй ключ, а продлеваем
+    // существующий — срок прибавляется к текущему (30 + 30 = 60 дней).
     let key = null;
-    for (let i = 0; i < 5 && !key; i++) {
-        const cand = randomKey();
-        if (await db.insertLicense(env, { key: cand, plan, status: "active", expires_at: expires, created_at: now, note: body.note || null, source }))
-            key = cand;
+    let expires = null;
+    let extended = false;
+    const active = await db.findActiveLicenseByUser(env, Number(tgId), now);
+    if (active) {
+        key = active.key;
+        extended = true;
+        if (active.expires_at === null || active.expires_at === undefined) {
+            expires = null;   // бессрочный ключ не меняем
+        } else {
+            if (!(await db.extendLicense(env, key, now, days * 86400, plan)))
+                return err(env, 500, "internal", "Не удалось продлить ключ");
+            const upd = await db.getLicense(env, key);
+            expires = upd && upd.expires_at !== null && upd.expires_at !== undefined
+                ? Number(upd.expires_at)
+                : Number(active.expires_at) + days * 86400;
+        }
+    } else {
+        expires = now + days * 86400;
+        for (let i = 0; i < 5 && !key; i++) {
+            const cand = randomKey();
+            if (await db.insertLicense(env, { key: cand, plan, status: "active", expires_at: expires, created_at: now, note: body.note || null, source }))
+                key = cand;
+        }
+        if (!key) return err(env, 500, "internal", "Не удалось сгенерировать ключ");
     }
-    if (!key) return err(env, 500, "internal", "Не удалось сгенерировать ключ");
 
     await db.insertOrder(env, {
         order_id: orderId,
@@ -376,15 +396,27 @@ async function handleGenerate(request, env) {
         plan,
         duration_days: days,
         purchased_at: now,
-        expires_at: expires,
+        expires_at: expires === null ? now : expires,
         license_key: key,
         payment_charge_id: charge,
         status: "paid",
         created_at: now,
     });
-    await db.addEvent(env, { license_key: key, telegram_user_id: Number(tgId), event: "key_generated", reason: source, timestamp: now });
+    await db.addEvent(env, {
+        license_key: key,
+        telegram_user_id: Number(tgId),
+        event: extended ? "key_extended" : "key_generated",
+        reason: source,
+        timestamp: now,
+    });
 
-    return await send(env, 200, { ok: true, key, expires_at: isoFromUnix(expires), order_id: orderId });
+    return await send(env, 200, {
+        ok: true,
+        key,
+        expires_at: expires === null ? null : isoFromUnix(expires),
+        order_id: orderId,
+        extended,
+    });
 }
 
 // ------------------------------------------------------------------ POST /api/v1/reset_hwid | revoke | unban
@@ -423,9 +455,25 @@ async function handleRefund(request, env) {
     const order = await db.getOrderByCharge(env, charge);
     if (!order) return err(env, 404, "not_found", "Платёж не найден");
     await db.markOrderRefunded(env, charge);
-    await db.setStatus(env, order.license_key, "banned");
+
+    // Если на ключе остались другие оплаченные заказы (повторные покупки суммируются) —
+    // не баним ключ целиком, а вычитаем дни возвращённого заказа из срока.
+    const allOrders = await db.ordersByKey(env, order.license_key, 100);
+    const remaining = allOrders.filter((o) => o.status === "paid");
+    let status = "banned";
+    if (remaining.length > 0) {
+        const lic = await db.getLicense(env, order.license_key);
+        if (lic && lic.expires_at !== null && lic.expires_at !== undefined) {
+            const now = nowSec();
+            const newExp = Math.max(now, Number(lic.expires_at) - Number(order.duration_days || 0) * 86400);
+            await db.setExpires(env, order.license_key, newExp);
+        }
+        status = "active";
+    } else {
+        await db.setStatus(env, order.license_key, "banned");
+    }
     await db.addEvent(env, { license_key: order.license_key, telegram_user_id: order.telegram_user_id, event: "key_refunded", reason: charge });
-    return await send(env, 200, { ok: true, order_id: order.order_id, key: order.license_key, status: "banned" });
+    return await send(env, 200, { ok: true, order_id: order.order_id, key: order.license_key, status });
 }
 
 // ------------------------------------------------------------------ POST /api/v1/lookup (бот: статус, /userinfo)

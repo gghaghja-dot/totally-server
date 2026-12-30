@@ -9,7 +9,7 @@ bot/
 ├─ config.py        # env, тарифы (Standard 30 дн — 150 ⭐, Pro 180 дн — 700 ⭐), тексты
 ├─ api.py           # вызовы Worker (aiohttp, ретраи), проверка подписи latest.json (Ed25519, cryptography)
 ├─ health.py        # HTTP health-check для Render: GET / и GET /health -> 200 "OK" на 0.0.0.0:$PORT (daemon-поток)
-├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись, health, доступ к лаунчеру, 401 (52 проверки)
+├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись, health, доступ к лаунчеру, 401, поддержка, мастер /gen (57 проверок)
 ├─ requirements.txt # aiogram>=3.7,<4, aiohttp>=3.9, cryptography>=42
 └─ README.md
 ```
@@ -39,7 +39,8 @@ bot/
 
 | Команда | Действие |
 |---|---|
-| `/gen <standard\|pro> <дней> <user_id> [заметка]` | ручная выдача ключа (`source: "manual"`, звёзд 0, в продажи не попадает) |
+| `/gen` | пошаговая выдача: тариф → дни (пресеты или «Своё число дней…», любое 1–3650) → user_id |
+| `/gen <standard\|pro> <дней> <user_id> [заметка]` | ручная выдача сразу (`source: "manual"`, звёзд 0, в продажи не попадает); дней любое 1–3650. Если у пользователя уже есть активный ключ — он продлевается (срок прибавляется), второй ключ не создаётся |
 | `/revoke <key>` | бан ключа |
 | `/unban <key>` | разбан |
 | `/reset_hwid <key>` | сброс HWID (перенос на другой ПК) |
@@ -96,7 +97,7 @@ Render-сервис** (Manual Deploy → Restart, либо новый депло
 | `STARS_PRICE_STANDARD` | нет | `150` |
 | `STARS_PRICE_PRO` | нет | `700` |
 | `PUBLIC_KEY_HEX` | рекомендуется | публичный ключ Ed25519 — бот проверяет подпись `latest.json`; пусто = доверяет HTTPS до Worker |
-| `SUPPORT_URL` / `SUPPORT_HANDLE` | нет | `https://t.me/totally_support` / `@totally_support` |
+| `SUPPORT_URL` / `SUPPORT_HANDLE` | нет | `https://t.me/totally_supp` / `@totally_supp` |
 | `CHANNEL_URL` | нет | `https://t.me/totally_cheat` |
 | `FALLBACK_LAUNCHER_URL` | нет | ссылка на лаунчер, если `latest.json` недоступен |
 | `PORT` | нет | Render задаёт сам; health-check слушает `0.0.0.0:$PORT` (по умолчанию `10000`) |
@@ -121,7 +122,7 @@ Render-сервис** (Manual Deploy → Restart, либо новый депло
 ```bash
 cd Server/bot
 pip install -r requirements.txt
-python selftest.py        # 52 проверки без сети
+python selftest.py        # 57 проверок без сети
 BOT_TOKEN=… WORKER_URL=http://127.0.0.1:8787 BOT_SECRET=dev-bot-secret ADMIN_USER_ID=… python bot.py
 ```
 Для отладки без Telegram можно направить `WORKER_URL` на локальный mock:
