@@ -33,6 +33,7 @@ from aiogram.types import (
 
 import api
 import config
+import health
 
 log = logging.getLogger("totally-bot")
 router = Router()
@@ -550,21 +551,26 @@ async def main() -> None:
     if not config.ADMIN_IDS:
         log.warning("ADMIN_USER_ID не задан — админ-команды недоступны")
 
+    # Render Web Service требует открытый порт (иначе "No open ports detected"):
+    # health-check поднимается в daemon-потоке ДО старта polling.
+    health_srv = health.start()
+
     bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
 
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Главное меню"),
-        BotCommand(command="buy", description="Купить ключ"),
-        BotCommand(command="status", description="Статус лицензии"),
-        BotCommand(command="help", description="Информация и помощь"),
-    ])
-    log.info("бот запущен (worker=%s)", config.WORKER_URL)
     try:
+        await bot.set_my_commands([
+            BotCommand(command="start", description="Главное меню"),
+            BotCommand(command="buy", description="Купить ключ"),
+            BotCommand(command="status", description="Статус лицензии"),
+            BotCommand(command="help", description="Информация и помощь"),
+        ])
+        log.info("бот запущен (worker=%s)", config.WORKER_URL)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await bot.session.close()
+        health.stop(health_srv)
 
 
 if __name__ == "__main__":

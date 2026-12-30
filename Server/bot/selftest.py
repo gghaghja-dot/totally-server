@@ -90,6 +90,44 @@ check("есть обработчик pre_checkout_query", len(bot.router.pre_che
 check("есть обработчики message (>= 15)", len(bot.router.message.handlers) >= 15, str(len(bot.router.message.handlers)))
 check("есть обработчики callback_query", len(bot.router.callback_query.handlers) >= 2, str(len(bot.router.callback_query.handlers)))
 
+print("7. Health-check (Render)")
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+
+import health  # noqa: E402
+
+_old_port = os.environ.get("PORT")
+os.environ["PORT"] = "12345"
+check("PORT из env -> 12345", health.port_from_env() == 12345)
+os.environ["PORT"] = "мусор"
+check("битый PORT -> 10000", health.port_from_env() == 10000)
+os.environ.pop("PORT", None)
+check("PORT не задан -> 10000", health.port_from_env() == 10000)
+if _old_port is not None:
+    os.environ["PORT"] = _old_port
+
+srv = health.start("127.0.0.1", 0)
+check("health-сервер стартует в фоновом потоке", srv is not None)
+if srv is not None:
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    for path in ("/", "/health"):
+        try:
+            with urllib.request.urlopen(base + path, timeout=3) as r:
+                body = r.read()
+                check(f"GET {path} -> 200 OK", r.status == 200 and body == b"OK", f"{r.status} {body!r}")
+        except Exception as e:  # noqa: BLE001
+            check(f"GET {path} -> 200 OK", False, str(e))
+    try:
+        with urllib.request.urlopen(base + "/nope", timeout=3) as r:
+            check("GET /nope -> 404", False, str(r.status))
+    except urllib.error.HTTPError as e:
+        check("GET /nope -> 404", e.code == 404, str(e.code))
+    except Exception as e:  # noqa: BLE001
+        check("GET /nope -> 404", False, str(e))
+    check("health-сервер работает в daemon-потоке",
+          any(t.name == "health-http" and t.daemon for t in __import__("threading").enumerate()))
+    health.stop(srv)
+
 print("")
 print(f"BOT SELFTEST: {'PASS' if failed == 0 else 'FAIL'} ({passed} pass, {failed} fail)")
 sys.exit(0 if failed == 0 else 1)

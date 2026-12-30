@@ -8,7 +8,8 @@ bot/
 ├─ bot.py           # хендлеры: /start, меню Статус/Информация/Покупка, счёт Stars, pre_checkout, оплата, возврат, админка
 ├─ config.py        # env, тарифы (Standard 30 дн — 150 ⭐, Pro 180 дн — 700 ⭐), тексты
 ├─ api.py           # вызовы Worker (aiohttp, ретраи), проверка подписи latest.json (Ed25519, cryptography)
-├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись (24 проверки)
+├─ health.py        # HTTP health-check для Render: GET / и GET /health -> 200 "OK" на 0.0.0.0:$PORT (daemon-поток)
+├─ selftest.py      # локальные проверки без сети: тарифы, payload, маски, клавиатуры, подпись, health (32 проверки)
 ├─ requirements.txt # aiogram>=3.7,<4, aiohttp>=3.9, cryptography>=42
 └─ README.md
 ```
@@ -57,21 +58,29 @@ bot/
 | `SUPPORT_URL` / `SUPPORT_HANDLE` | нет | `https://t.me/totally_support` / `@totally_support` |
 | `CHANNEL_URL` | нет | `https://t.me/totally_cheat` |
 | `FALLBACK_LAUNCHER_URL` | нет | ссылка на лаунчер, если `latest.json` недоступен |
+| `PORT` | нет | Render задаёт сам; health-check слушает `0.0.0.0:$PORT` (по умолчанию `10000`) |
 
 ## Деплой на Render
 
 1. Репозиторий GitHub → Render → **New Web Service** → подключить репо.
 2. Root Directory: `Server/bot`; Runtime: Python 3.11+.
 3. Build Command: `pip install -r requirements.txt`; Start Command: `python bot.py`.
-4. Environment → добавить переменные из таблицы; Instance Type — Free (long polling, входящий порт не нужен).
-5. Deploy → в логах `бот запущен (worker=…)`.
+4. Environment → добавить переменные из таблицы; Instance Type — Free.
+5. Deploy → в логах `health-check слушает http://0.0.0.0:10000 …`, затем `бот запущен (worker=…)`.
+   Render сам подхватывает порт (`Detected service running on port 10000`) — деплой проходит.
+
+> **Почему health-check.** Render Free Web Service обязан слушать `0.0.0.0:$PORT`, иначе деплой падает
+> с `No open ports detected`. Бот работает на long polling, входящие соединения ему не нужны, поэтому
+> `health.py` поднимает рядом минимальный HTTP-сервер в daemon-потоке: `GET /` и `GET /health` → `200 OK`,
+> остальное → `404`. Polling он не затрагивает; если порт занять не удалось — пишется ошибка в лог,
+> бот продолжает работать. Health-check можно использовать для внешнего мониторинга (UptimeRobot и т.п.).
 
 ## Локально
 
 ```bash
 cd Server/bot
 pip install -r requirements.txt
-python selftest.py        # 24 проверки без сети
+python selftest.py        # 32 проверки без сети
 BOT_TOKEN=… WORKER_URL=http://127.0.0.1:8787 BOT_SECRET=dev-bot-secret ADMIN_USER_ID=… python bot.py
 ```
 Для отладки без Telegram можно направить `WORKER_URL` на локальный mock:
@@ -86,3 +95,6 @@ BOT_TOKEN=… WORKER_URL=http://127.0.0.1:8787 BOT_SECRET=dev-bot-secret ADMIN_U
 - Ошибки Worker: сеть/5xx — до 3 попыток с паузой; 409 `duplicate_charge` — показываем уже выданный
   ключ; прочие — сообщение пользователю + уведомление админу.
 - Логи — stdout Render; ключи и `BOT_TOKEN`/`BOT_SECRET` не печатаются.
+- Render Free засыпает после ~15 минут без HTTP-трафика. Long polling держит процесс живым только пока
+  в него идут обновления Telegram; если бот «молчит» — его усыпят до следующего запроса к `https://<service>.onrender.com/health`.
+  Для стабильной работы либо пингуйте `/health` внешним мониторингом, либо держите сервис на платном инстансе.
