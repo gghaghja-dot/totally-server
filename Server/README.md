@@ -89,7 +89,9 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 
 ## Как выпускать обновление чита / лаунчера
 
-1. Собрать `чит/build/region_cheat.dll` (новый `-O2 -s`). Для обновления самого лаунчера —
+1. Собрать `чит/build/region_cheat.dll` (новый `-O2 -s`): `bash чит/build.sh` — после линковки DLL
+   автоматически подписывается Ed25519-трейлером (`TLINTG01`, ключ `Launcher/keys/integrity_priv.hex`);
+   без подписи чит не запустится (проверка в `DllMain`). Для обновления самого лаунчера —
    поднять `kLauncherVersion` в `Launcher/src/config.hpp` и собрать `bash Launcher/build.sh`.
    `build.sh` сам подписывает exe Ed25519-трейлером целостности ключом `Launcher/keys/integrity_priv.hex`
    (локальный секрет — не публиковать и не терять; публичный ключ зашит обфусцированным в

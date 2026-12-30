@@ -18,7 +18,7 @@ PUBLIC_KEY_HEX = "f1f707f1904664b01c9c4db6576edd9a9548e4db57b8e8cc325eb184f4dd4a
 LAUNCHER_VERSION = "1.0.0"
 # SHA-256 актуальной region_cheat.dll (резерв для /verify, если latest.json в Pages недоступен;
 # основной источник — latest.json, его обновляет pages/publish.py при каждом релизе чита)
-DLL_SHA256 = "c8abd7cc39b1274acad0bc9f7b0c92e9cef83b4e98a3ab91766ec3c26d45bf9b"
+DLL_SHA256 = "a10c1c6e61ef44ca2faf2cc6c612ac2295d5d487fa5e5576ecd5ee60b77197cf"
 
 # Секреты в этот файл НЕ пишутся:
 #   wrangler secret put ED25519_PRIVATE_KEY   # hex seed, 32 байта (64 hex)
