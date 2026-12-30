@@ -91,6 +91,10 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 
 1. Собрать `чит/build/region_cheat.dll` (новый `-O2 -s`). Для обновления самого лаунчера —
    поднять `kLauncherVersion` в `Launcher/src/config.hpp` и собрать `bash Launcher/build.sh`.
+   `build.sh` сам подписывает exe Ed25519-трейлером целостности ключом `Launcher/keys/integrity_priv.hex`
+   (локальный секрет — не публиковать и не терять; публичный ключ зашит обфусцированным в
+   `Launcher/src/core/protect.cpp`). Адрес Worker, публичный ключ подписи ответов и ссылки тоже
+   лежат в `protect.cpp` (XOR-обфусцированы), в `settings.ini`/`config.hpp` их нет.
 2. `python pages/publish.py --version 1.2.0` — пересоберёт zip чита, прямую DLL (`dll_url`),
    `TotallyLauncher-<ver>.exe/.zip` (версия лаунчера берётся из `config.hpp`) и `latest.json`
    (`dll_sha256`, `dll_url`, `sha256`, `size`, `launcher.version/url/sha256`). «Что нового» (`notes`) не пишется.
