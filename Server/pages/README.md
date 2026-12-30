@@ -6,7 +6,7 @@
 
 ```
 pages/
-├─ publish.py        # сборка pages-files/ (zip чита, zip лаунчера, latest.json)
+├─ publish.py        # сборка pages-files/ (zip чита, exe + zip лаунчера, latest.json)
 ├─ releases/         # копии latest-<версия>.json для отката (создаётся publish.py, в .gitignore)
 └─ README.md
 ```
@@ -14,33 +14,40 @@ pages/
 ## Что лежит в Pages
 
 ```
-latest.json                               # корень: манифест обновления (без подписи; Worker подписывает на лету)
-files/v1.1.0/region_cheat-1.1.0.zip       # zip (ZIP_STORED) с region_cheat.dll
-files/v1.1.0/region_cheat.dll             # копия DLL (для справки/прямых ссылок)
-files/launcher/TotallyLauncher-1.0.0.zip  # дистрибутив лаунчера: exe + region_cheat.dll + README.txt
+latest.json                                          # корень: манифест обновления (без подписи; Worker подписывает на лету)
+files/v1.1.1/region_cheat-1.1.1.zip                  # zip (ZIP_STORED) с region_cheat.dll
+files/v1.1.1/region_cheat.dll                        # копия DLL (для справки/прямых ссылок)
+files/launcher/TotallyLauncher-1.0.0.exe             # лаунчер напрямую (бот отдаёт ссылку на него)
+files/launcher/TotallyLauncher-1.0.0.zip             # запасной дистрибутив: exe + README.txt (DLL вшита в exe)
 ```
 
 `latest.json`:
 ```json
 {
-  "version": "1.1.0",
-  "published_at": "2026-12-30T08:20:31Z",
-  "url": "https://totally-files.pages.dev/files/v1.1.0/region_cheat-1.1.0.zip",
+  "version": "1.1.1",
+  "published_at": "2026-12-30T09:53:30Z",
+  "url": "https://totally-files.pages.dev/files/v1.1.1/region_cheat-1.1.1.zip",
   "sha256": "<sha256 zip>",
-  "size": 4781961,
+  "size": 4785885,
   "dll_sha256": "<sha256 region_cheat.dll>",
   "notes": ["..."],
   "min_version": "1.0.0",
   "launcher": {
     "version": "1.0.0",
-    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.zip",
-    "sha256": "<sha256 zip лаунчера>",
-    "size": 7437160
+    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.exe",
+    "sha256": "<sha256 exe>",
+    "size": 7480513,
+    "zip_url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.zip",
+    "zip_sha256": "<sha256 zip>",
+    "zip_size": 7481293
   }
 }
 ```
-`launcher.url` — ссылка на **последнюю** версию лаунчера: её берёт бот при выдаче ключа и при
-показе «Статус». `dll_sha256` — SHA-256 актуальной DLL (внутри zip), его же отдаёт Worker в `/verify`.
+`launcher.url` — **прямая ссылка на .exe** последней версии лаунчера: её берёт бот при выдаче ключа
+(кнопка «Скачать лаунчер» отдаёт файл сразу, без распаковки zip). `launcher.zip_url` — запасной zip
+(в нём exe + README.txt; DLL вшита в exe как RCDATA-ресурс `TOTALLY_DLL`, если в exe есть маркер
+`TOTALLY_DLL_EMBEDDED_v1`). `dll_sha256` — SHA-256 актуальной DLL (внутри zip чита), его же отдаёт
+Worker в `/verify`.
 
 ## Сборка
 
@@ -58,7 +65,7 @@ python pages/publish.py --version 1.1.0 --notes "Улучшен Silent Aim" --no
 | `--dll` | `чит/build/region_cheat.dll` | исходная DLL |
 | `--min-version` | `1.0.0` | минимальная версия лаунчера (ниже — `launcher_too_old`) |
 | `--launcher` | `Launcher/build/TotallyLauncher.exe` | exe лаунчера для дистрибутива |
-| `--launcher-version` | `1.0.0` | версия лаунчера в `files/launcher/TotallyLauncher-<ver>.zip` |
+| `--launcher-version` | `1.0.0` | версия лаунчера в `files/launcher/TotallyLauncher-<ver>.exe/.zip` |
 | `--skip-launcher` | — | не пересобирать дистрибутив (секция `launcher` остаётся из прошлого `latest.json`) |
 | `--base-url` | `https://totally-files.pages.dev` | production URL Pages |
 | `--out` | `Server/pages-files` | папка, которую загружаем в Pages |
@@ -85,7 +92,8 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 Проверка:
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
-curl -sI https://totally-files.pages.dev/files/v1.1.0/region_cheat-1.1.0.zip   # 200, application/zip
+curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.exe   # 200, application/octet-stream
+curl -sI https://totally-files.pages.dev/files/v1.1.1/region_cheat-1.1.1.zip       # 200, application/zip
 curl -s https://<worker>/api/v1/latest.json                                    # то же тело + X-Signature
 ```
 
@@ -105,7 +113,7 @@ curl -s https://<worker>/api/v1/latest.json                                    #
 
 ## Ограничения Pages
 
-- Один файл — до 25 MiB (наш exe ~2.7 МБ, DLL ~4.8 МБ, zip лаунчера ~7.4 МБ — с запасом).
+- Один файл — до 25 MiB (exe лаунчера ~7.5 МБ с вшитой DLL, DLL ~4.8 МБ, zip лаунчера ~7.5 МБ — с запасом).
 - До 20 000 файлов на деплой; старые версии можно чистить вручную.
 - Pages отдаёт статику без подписи; подпись `X-Signature` добавляет Worker при проксировании
   (`GET /api/v1/latest.json`). Файлы лаунчер проверяет по SHA-256 из подписанного манифеста.

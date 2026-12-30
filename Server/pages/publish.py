@@ -196,12 +196,18 @@ def main() -> int:
             ]
         lzip_bytes = build_zip(lfiles)
         print(f" Лаунчер:          DLL {'вшита в exe (RCDATA)' if embedded else 'отдельным файлом в архиве'}")
+        # прямой exe (бот отдаёт ссылку на него — скачивается сразу, без распаковки) + zip (запасной вариант)
+        lexe_name = f"TotallyLauncher-{lver}.exe"
+        (launcher_dir / lexe_name).write_bytes(exe_bytes)
         (launcher_dir / lzip_name).write_bytes(lzip_bytes)
         launcher_block = {
             "version": lver,
-            "url": f"{base_url}/files/launcher/{lzip_name}",
-            "sha256": sha256_bytes(lzip_bytes),
-            "size": len(lzip_bytes),
+            "url": f"{base_url}/files/launcher/{lexe_name}",
+            "sha256": sha256_bytes(exe_bytes),
+            "size": len(exe_bytes),
+            "zip_url": f"{base_url}/files/launcher/{lzip_name}",
+            "zip_sha256": sha256_bytes(lzip_bytes),
+            "zip_size": len(lzip_bytes),
         }
     elif launcher_block is None:
         raise SystemExit(
@@ -241,7 +247,9 @@ def main() -> int:
     if launcher_block:
         print(f" Лаунчер:          v{launcher_block['version']}  ({launcher_block['size']} б)")
         print(f" launcher sha256:  {launcher_block['sha256']}")
-        print(f" URL лаунчера:     {launcher_block['url']}")
+        print(f" URL лаунчера:     {launcher_block['url']}  (прямой exe)")
+        if launcher_block.get("zip_url"):
+            print(f" ZIP лаунчера:     {launcher_block['zip_url']}  ({launcher_block['zip_size']} б)")
     print(f" latest.json:      {out_dir / 'latest.json'}")
     print(f" копия релиза:     {rel_dir / ('latest-' + ver + '.json')}")
     print("=" * 68)

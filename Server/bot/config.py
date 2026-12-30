@@ -37,7 +37,7 @@ CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/totally_cheat")
 # актуальная ссылка берётся из latest.json, секция launcher.url).
 FALLBACK_LAUNCHER_URL = os.getenv(
     "FALLBACK_LAUNCHER_URL",
-    "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.zip",
+    "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.0.exe",
 )
 
 # ------------------------------------------------------------------ тарифы (оплата только Telegram Stars, XTR)
@@ -157,8 +157,8 @@ LAUNCHER_DENY_TEXTS = {
 
 LAUNCHER_TEXT = (
     "Лаунчер доступен по вашей лицензии.\n\n"
-    "1. Нажмите «Скачать лаунчер» и распакуйте архив.\n"
-    "2. Запустите TotallyLauncher.exe.\n"
+    "1. Нажмите «Скачать лаунчер» — скачается готовый TotallyLauncher.exe.\n"
+    "2. Запустите TotallyLauncher.exe (DLL чита уже вшита в него).\n"
     "3. Введите ключ из раздела «Статус» — лаунчер проверит его и запомнит.\n"
     "4. Запустите игру и нажмите «Запустить чит» в лаунчере.\n"
     "5. В игре нажмите INSERT — откроется меню."

@@ -70,8 +70,9 @@ curl https://<worker>/health     # 200 + X-Signature
 ### 4. Файлы в Cloudflare Pages
 ```bash
 cd Server
-python pages/publish.py --version 1.1.0 --notes "Что изменилось"
-# → Server/pages-files/ : latest.json, files/v1.1.0/region_cheat-1.1.0.zip, files/launcher/TotallyLauncher-1.0.0.zip
+python pages/publish.py --version 1.1.1 --notes "Что изменилось"
+# → Server/pages-files/ : latest.json, files/v1.1.1/region_cheat-1.1.1.zip,
+#   files/launcher/TotallyLauncher-1.0.0.exe (прямая ссылка launcher.url) + .zip (запасной)
 ```
 Загрузить **содержимое** `pages-files/` в проект Pages `totally-files`:
 - Dashboard → Workers & Pages → `totally-files` → Create deployment → drag-and-drop;
@@ -166,7 +167,8 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 
 `region_cheat.dll` вшивается в `TotallyLauncher.exe` ресурсом `RCDATA` (`build.sh` берёт
 `../чит/build/region_cheat.dll`); `publish.py` видит маркер `TOTALLY_DLL_EMBEDDED_v1` и кладёт в
-`TotallyLauncher-<ver>.zip` только exe + `README.txt` (без отдельного файла DLL).
+`TotallyLauncher-<ver>.exe` (ссылка `launcher.url`, её отдаёт бот — скачивается сразу exe) и запасной
+`TotallyLauncher-<ver>.zip` только с exe + `README.txt` (без отдельного файла DLL).
 При «Запустить чит»: если рядом с exe есть `region_cheat.dll` с нужным SHA-256 — используется она,
 иначе DLL извлекается из ресурса в `%TEMP%\region_cheat.dll` (SHA-256 по байтам ресурса сверяется до
 записи, `DELETE_ON_CLOSE`), внедряется и удаляется после выхода игры / при следующем запуске лаунчера.
