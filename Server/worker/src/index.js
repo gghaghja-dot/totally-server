@@ -50,6 +50,12 @@ function randomHex(bytes) {
     return out;
 }
 
+// nonce из запроса (защита от повтора ответа): 8..64 hex-символа, иначе считаем, что его нет.
+function validNonce(v) {
+    const s = typeof v === "string" ? v : "";
+    return /^[0-9a-fA-F]{8,64}$/.test(s) ? s : "";
+}
+
 function randomKey() {
     // rejection sampling: 36 * 7 = 252, байты >= 252 отбрасываем
     const chars = [];
@@ -259,11 +265,12 @@ async function handleVerify(request, env) {
     const stage = String(body.stage || "");
     const hwid = String(body.hwid || "").toLowerCase();
     const key = normalizeKey(body.key);
+    const nonce = validNonce(body.nonce);
     const now = nowSec();
 
     const fail = async (status, error, message, reason, extra = {}, eventName = "key_verify_fail") => {
         await db.addEvent(env, { license_key: key, hwid: hwid || null, event: eventName, reason: reason || error, ip, version, stage, timestamp: now });
-        return err(env, status, error, message, extra);
+        return err(env, status, error, message, nonce ? { ...extra, nonce } : extra);
     };
 
     if (!key) return await fail(401, "invalid_key", "Ключ не найден", "invalid_key");
@@ -319,6 +326,43 @@ async function handleVerify(request, env) {
         launcher_version: env.LAUNCHER_VERSION || LAUNCHER_VERSION_DEFAULT,
         update_available: updateAvailable,
         dll_sha256: dllSha,
+        ...(nonce ? { nonce } : {}),
+    });
+}
+
+// ------------------------------------------------------------------ POST /api/v1/heartbeat
+// Периодическая проверка лицензии из DLL чита во время игры (~каждые 3 минуты).
+// Ответ подписан Ed25519; nonce из запроса возвращается в теле ответа (защита от повтора).
+// События в D1 не пишем, чтобы не тратить квоту на частые опросы.
+async function handleHeartbeat(request, env) {
+    const body = await readJson(request);
+    if (!body) return err(env, 400, "bad_request", "Некорректный запрос");
+
+    const nonce = validNonce(body.nonce);
+    const key = normalizeKey(body.key);
+    const hwid = String(body.hwid || "").toLowerCase();
+    const now = nowSec();
+    const withNonce = (extra = {}) => (nonce ? { ...extra, nonce } : extra);
+
+    if (!key) return err(env, 401, "invalid_key", "Ключ не найден", withNonce());
+    if (!/^[0-9a-f]{64}$/.test(hwid)) return err(env, 400, "bad_hwid", "Некорректный HWID", withNonce());
+
+    const lic = await db.getLicense(env, key);
+    if (!lic) return err(env, 401, "invalid_key", "Ключ не найден", withNonce());
+    if (lic.status === "banned") return err(env, 403, "banned", "Лицензия заблокирована", withNonce());
+    if (lic.status === "maintenance") return err(env, 503, "maintenance", "Сервер на техническом обслуживании", withNonce());
+    if (lic.status === "expired" || (lic.expires_at !== null && lic.expires_at !== undefined && Number(lic.expires_at) <= now)) {
+        return err(env, 403, "expired", "Срок действия ключа истёк",
+            withNonce({ expires_at: isoFromUnix(lic.expires_at) }));
+    }
+    if (lic.hwid !== hwid)
+        return err(env, 403, "hwid_mismatch", "Ключ привязан к другому компьютеру", withNonce());
+
+    return await send(env, 200, {
+        ok: true,
+        server_time: isoFromUnix(now),
+        expires_at: isoFromUnix(lic.expires_at),
+        ...(nonce ? { nonce } : {}),
     });
 }
 
@@ -586,6 +630,7 @@ export default {
                 return await send(env, 200, { ok: true, public_key_hex: env.PUBLIC_KEY_HEX || "", alg: "ed25519" });
             }
             if (path === "/api/v1/verify" && method === "POST") return await handleVerify(request, env);
+            if (path === "/api/v1/heartbeat" && method === "POST") return await handleHeartbeat(request, env);
             if (path === "/api/v1/generate" && method === "POST") return await handleGenerate(request, env);
             if (path === "/api/v1/reset_hwid" && method === "POST") return await handleResetHwid(request, env);
             if (path === "/api/v1/revoke" && method === "POST") return await handleSetBanned(request, env, true);

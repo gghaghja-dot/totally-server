@@ -144,6 +144,19 @@ console.log("2. /api/v1/verify — ошибки запроса");
     check("несуществующий ключ -> 401 invalid_key + подпись", r3.status === 401 && r3.json.error === "invalid_key" && sigOk(r3));
     const r4 = await call("POST", "/api/v1/verify", { body: { key: "short", hwid: HWID_A } });
     check("ключ неверного формата -> 401 invalid_key", r4.status === 401 && r4.json.error === "invalid_key");
+    const r5 = await call("POST", "/api/v1/verify", { body: { key: "AAAA-BBBB-CCCC-DDDD", hwid: HWID_A, version: "1.0.0", stage: "stage-1", nonce: "0123456789abcdef" } });
+    check("verify: nonce возвращается в подписанном теле (invalid_key)", r5.status === 401 && r5.json.error === "invalid_key" && r5.json.nonce === "0123456789abcdef" && sigOk(r5));
+    const r6 = await call("POST", "/api/v1/verify", { body: { key: "AAAA-BBBB-CCCC-DDDD", hwid: HWID_A, nonce: "zz" } });
+    check("verify: некорректный nonce не возвращается", r6.status === 401 && r6.json.nonce === undefined && sigOk(r6));
+
+    const hb0 = await call("POST", "/api/v1/heartbeat", { body: "{bad json" });
+    check("heartbeat: битый JSON -> 400 bad_request + подпись", hb0.status === 400 && hb0.json.error === "bad_request" && sigOk(hb0));
+    const hb1 = await call("POST", "/api/v1/heartbeat", { body: { key: "AAAA-BBBB-CCCC-DDDD", hwid: HWID_A } });
+    check("heartbeat: несуществующий ключ -> 401 invalid_key + подпись", hb1.status === 401 && hb1.json.error === "invalid_key" && sigOk(hb1));
+    const hb2 = await call("POST", "/api/v1/heartbeat", { body: { key: "AAAA-BBBB-CCCC-DDDD", hwid: "zz" } });
+    check("heartbeat: hwid не 64 hex -> 400 bad_hwid + подпись", hb2.status === 400 && hb2.json.error === "bad_hwid" && sigOk(hb2));
+    const hbGet = await call("GET", "/api/v1/heartbeat");
+    check("GET /api/v1/heartbeat -> 404 + подпись", hbGet.status === 404 && sigOk(hbGet));
 }
 
 console.log("3. бот-эндпоинты: авторизация и /generate");
@@ -208,6 +221,9 @@ let activated1;
     const v2 = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_A, version: "1.0.0", stage: "stage-1" } });
     check("повтор с тем же HWID -> 200, activated_at не изменился", v2.status === 200 && v2.json.activated_at === activated1);
 
+    const vnonce = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_A, version: "1.0.0", stage: "stage-1", nonce: "a1b2c3d4e5f60718" } });
+    check("verify: nonce возвращается в подписанном ответе", vnonce.status === 200 && vnonce.json.ok === true && vnonce.json.nonce === "a1b2c3d4e5f60718" && sigOk(vnonce));
+
     const v3 = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_B, version: "1.0.0", stage: "stage-1" } });
     check("другой HWID -> 403 hwid_mismatch + подпись", v3.status === 403 && v3.json.error === "hwid_mismatch" && sigOk(v3));
 
@@ -227,6 +243,13 @@ let activated1;
         codes[0] === 200 && codes[1] === 403 && [ra, rb].find((r) => r.status === 403).json.error === "hwid_mismatch",
         "codes=" + codes.join(","));
     check("в licenses.hwid — победитель, activated_at заполнен", row.hwid === winner && row.activated_at !== null);
+
+    const hb = await call("POST", "/api/v1/heartbeat", { body: { key: key2, hwid: winner, version: "1.0.0", nonce: "0011223344556677" } });
+    check("heartbeat: активный ключ -> 200 ok + nonce + подпись", hb.status === 200 && hb.json.ok === true && hb.json.nonce === "0011223344556677" && sigOk(hb));
+    const hbNoNonce = await call("POST", "/api/v1/heartbeat", { body: { key: key2, hwid: winner } });
+    check("heartbeat: без nonce -> 200 ok, nonce отсутствует", hbNoNonce.status === 200 && hbNoNonce.json.ok === true && hbNoNonce.json.nonce === undefined && sigOk(hbNoNonce));
+    const hbBad = await call("POST", "/api/v1/heartbeat", { body: { key: key2, hwid: winner === HWID_A ? HWID_B : HWID_A } });
+    check("heartbeat: чужой HWID -> 403 hwid_mismatch + подпись", hbBad.status === 403 && hbBad.json.error === "hwid_mismatch" && sigOk(hbBad));
 }
 
 console.log("5. revoke / unban / reset_hwid / expired");
@@ -235,11 +258,15 @@ console.log("5. revoke / unban / reset_hwid / expired");
     check("revoke -> 200 status=banned + подпись", rv.status === 200 && rv.json.status === "banned" && sigOk(rv));
     const vb = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_A } });
     check("verify забаненного -> 403 banned + подпись", vb.status === 403 && vb.json.error === "banned" && sigOk(vb));
+    const hbBanned = await call("POST", "/api/v1/heartbeat", { body: { key: key1, hwid: HWID_A } });
+    check("heartbeat забаненного -> 403 banned + подпись", hbBanned.status === 403 && hbBanned.json.error === "banned" && sigOk(hbBanned));
 
     const ub = await call("POST", "/api/v1/unban", { headers: BOT, body: { key: key1 } });
     check("unban -> 200 status=active", ub.status === 200 && ub.json.status === "active");
     const vu = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_A } });
     check("verify после разбана -> 200", vu.status === 200 && vu.json.ok === true);
+    const hbUnb = await call("POST", "/api/v1/heartbeat", { body: { key: key1, hwid: HWID_A } });
+    check("heartbeat после разбана -> 200 ok + подпись", hbUnb.status === 200 && hbUnb.json.ok === true && sigOk(hbUnb));
 
     const rs = await call("POST", "/api/v1/reset_hwid", { headers: BOT, body: { key: key1 } });
     check("reset_hwid -> 200, hwid=null", rs.status === 200 && rs.json.hwid === null && sigOk(rs));
@@ -253,6 +280,8 @@ console.log("5. revoke / unban / reset_hwid / expired");
     db.prepare("UPDATE licenses SET expires_at = ? WHERE key = ?").run(Math.floor(Date.now() / 1000) - 60, key1);
     const ve = await call("POST", "/api/v1/verify", { body: { key: key1, hwid: HWID_B } });
     check("истёкший ключ -> 403 expired (+expires_at) + подпись", ve.status === 403 && ve.json.error === "expired" && typeof ve.json.expires_at === "string" && sigOk(ve));
+    const hbExp = await call("POST", "/api/v1/heartbeat", { body: { key: key1, hwid: HWID_B } });
+    check("heartbeat истёкшего -> 403 expired + подпись", hbExp.status === 403 && hbExp.json.error === "expired" && sigOk(hbExp));
 }
 
 console.log("6. /api/v1/latest.json (подпись на лету) и /files/ (прокси Pages)");

@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
 """pages/publish.py — сборка папки pages-files/ для Cloudflare Pages (проект totally-files).
 
-Что делает:
-  1. Собирает zip (ZIP_STORED) с region_cheat.dll  -> pages-files/files/v<ver>/region_cheat-<ver>.zip
-  2. Копирует саму DLL                              -> pages-files/files/v<ver>/region_cheat.dll
-  3. Собирает дистрибутив лаунчера (exe + dll + README.txt)
-                                                    -> pages-files/files/launcher/TotallyLauncher-<lver>.zip
-  4. Пишет манифест                                 -> pages-files/latest.json
-     (version, url, sha256, size, dll_sha256, notes, min_version, launcher{version,url,sha256,size})
-  5. Печатает итог и инструкцию по загрузке в Cloudflare Pages.
+Что публикуется:
+  • latest.json                          — манифест (version, dll_sha256, min_version, launcher{...});
+  • files/launcher/TotallyLauncher-<lver>.exe — единственный файл для скачивания (DLL чита вшита в exe).
+  НИКАКИХ zip-архивов и отдельных region_cheat.dll в Pages не выкладывается (--dll используется только
+  для сверки: скрипт проверяет, что именно эта DLL вшита в exe лаунчера, и берёт её SHA-256 для манифеста).
+
+Защита от ошибок публикации:
+  • если DLL из --dll не вшита в exe лаунчера — ошибка (пересоберите лаунчер: cd Launcher && bash build.sh);
+  • если exe лаунчера изменился, а версия лаунчера не выросла — ошибка (поднимите kLauncherVersion
+    в Launcher/src/config.hpp, иначе клиенты не увидят обновление). Обойти: --allow-same-launcher.
+  • старые версии из pages-files удаляются автоматически (кроме текущего exe лаунчера).
 
 Затем (вручную, владельцем):
-  • drag-and-drop: Cloudflare Dashboard → Workers & Pages → totally-files → Create deployment →
-    перетащить СОДЕРЖИМОЕ папки pages-files (latest.json и папку files), Deploy;
-  • или CLI: npx wrangler pages deploy pages-files --project-name totally-files --branch main
+  • CLI: npx wrangler pages deploy pages-files --project-name totally-files --branch main
+  • или drag-and-drop: Cloudflare Dashboard → Workers & Pages → totally-files → Create deployment →
+    перетащить СОДЕРЖИМОЕ папки pages-files (latest.json и папку files), Deploy.
 
-После загрузки Worker (api) начнёт отдавать новый latest.json с подписью, лаунчер увидит
-обновление, а бот — новую ссылку на лаунчер (секция launcher.url).
+Порядок деплоя при обновлении: сначала Worker (npx wrangler deploy в Server/worker), потом Pages —
+новый лаунчер требует от Worker'а поддержку nonce в /verify.
 
 Пример:
-  python pages/publish.py --version 1.1.0 --notes "Улучшен Silent Aim" --notes "Исправлен Anim Break"
-  python pages/publish.py --version 1.1.0 --skip-launcher      # только DLL, launcher-секцию не трогать
+  python pages/publish.py --version 1.1.2
 """
 
 from __future__ import annotations
@@ -31,7 +33,6 @@ import json
 import re
 import shutil
 import sys
-import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -46,22 +47,10 @@ DEFAULT_OUT = SERVER / "pages-files"
 DEFAULT_RELEASES = HERE / "releases"
 DEFAULT_BASE_URL = "https://totally-files.pages.dev"
 
-FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)  # детерминированный zip: одинаковый sha256 при пересборке
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
-LAUNCHER_README = (
-    "Totally Launcher\r\n"
-    "=================\r\n\r\n"
-    "1. Запустите TotallyLauncher.exe (DLL чита уже вшита в exe, отдельный файл не нужен).\r\n"
-    "2. Введите ключ из бота и нажмите «Войти».\r\n"
-    "3. Запустите игру, затем нажмите «Запустить чит» в лаунчере.\r\n"
-    "4. В игре нажмите INSERT — откроется меню.\r\n\r\n"
-    "Настройки, лицензия и логи лежат в папке config рядом с лаунчером.\r\n"
-    "Обновления лаунчер ставит сам при запуске (скачивает новый exe, заменяет себя и перезапускается).\r\n"
-)
-
 # Метка в exe (extern "C" g_totally_embed_marker из Launcher/src/core/embed.cpp):
-# если она есть — DLL чита вшита в exe ресурсом RCDATA (Вариант A) и отдельный файл в архиве не нужен.
+# если её нет — DLL чита не вшита в exe, публиковать нечего (отдельный файл DLL мы не выкладываем).
 EMBED_MARKER = b"TOTALLY_DLL_EMBEDDED_v1"
 
 
@@ -77,21 +66,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def add_file(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
-    """Добавить файл в zip без сжатия и с фиксированной датой (детерминированно)."""
-    zi = zipfile.ZipInfo(arcname, date_time=FIXED_ZIP_TIME)
-    zi.compress_type = zipfile.ZIP_STORED
-    zi.external_attr = 0o644 << 16
-    zf.writestr(zi, data)
-
-
-def build_zip(files: list[tuple[str, bytes]]) -> bytes:
-    import io
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
-        for arcname, data in files:
-            add_file(zf, arcname, data)
-    return buf.getvalue()
+def semver_tuple(s: str) -> tuple[int, int, int]:
+    a, b, c = s.split(".")
+    return int(a), int(b), int(c)
 
 
 def check_pe(data: bytes, what: str) -> None:
@@ -123,20 +100,25 @@ def read_launcher_version_from_source() -> str | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Сборка pages-files/ для Cloudflare Pages (Totally)")
-    ap.add_argument("--dll", default=str(DEFAULT_DLL), help="путь к region_cheat.dll")
-    ap.add_argument("--version", required=True, help="версия чита, semver (например 1.1.0)")
+    ap.add_argument("--dll", default=str(DEFAULT_DLL),
+                    help="путь к region_cheat.dll (для сверки со вшитой в exe и SHA-256 в манифесте; не публикуется)")
+    ap.add_argument("--version", required=True, help="версия чита, semver (например 1.1.2)")
     ap.add_argument("--notes", action="append", default=[], help="строка списка изменений (можно несколько раз)")
     ap.add_argument("--min-version", default="1.0.0", help="минимальная версия лаунчера (по умолчанию 1.0.0)")
     ap.add_argument("--launcher", default=str(DEFAULT_LAUNCHER), help="путь к TotallyLauncher.exe")
     ap.add_argument("--launcher-version", default=None,
                     help="версия лаунчера (по умолчанию берётся kLauncherVersion из Launcher/src/config.hpp)")
-    ap.add_argument("--skip-launcher", action="store_true", help="не пересобирать дистрибутив лаунчера")
+    ap.add_argument("--skip-launcher", action="store_true",
+                    help="не обновлять exe лаунчера (только latest.json; DLL должна совпадать с уже опубликованной)")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="production URL проекта Pages")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="папка pages-files (что загружать в Pages)")
     ap.add_argument("--releases-dir", default=str(DEFAULT_RELEASES), help="куда сохранять копии latest.json")
-    ap.add_argument("--no-dll-copy", action="store_true", help="не класть region_cheat.dll рядом с zip")
+    ap.add_argument("--allow-same-launcher", action="store_true",
+                    help="разрешить публикацию изменившегося exe с той же версией лаунчера (клиенты его не увидят!)")
     ap.add_argument("--keep-old", action="store_true",
-                    help="не удалять старые версии чита/лаунчера из pages-files (по умолчанию удаляются)")
+                    help="не удалять старые версии из pages-files (по умолчанию удаляются)")
+    ap.add_argument("--no-dll-copy", action="store_true",
+                    help="устарело и игнорируется: открытая DLL и zip больше не публикуются никогда")
     args = ap.parse_args()
 
     if args.launcher_version is None:
@@ -160,93 +142,81 @@ def main() -> int:
     dll_sha = sha256_bytes(dll_bytes)
 
     ver = args.version
-    ver_dir = out_dir / "files" / f"v{ver}"
-    ver_dir.mkdir(parents=True, exist_ok=True)
     launcher_dir = out_dir / "files" / "launcher"
     launcher_dir.mkdir(parents=True, exist_ok=True)
 
-    # ---- 1. zip чита (внутри region_cheat.dll)
-    zip_name = f"region_cheat-{ver}.zip"
-    zip_bytes = build_zip([("region_cheat.dll", dll_bytes)])
-    zip_path = ver_dir / zip_name
-    zip_path.write_bytes(zip_bytes)
-    zip_sha = sha256_bytes(zip_bytes)
-
-    # контрольная распаковка
-    with zipfile.ZipFile(zip_path) as zf:
-        names = zf.namelist()
-        if names != ["region_cheat.dll"]:
-            raise SystemExit(f"Ошибка: неожиданное содержимое архива: {names}")
-        if sha256_bytes(zf.read("region_cheat.dll")) != dll_sha:
-            raise SystemExit("Ошибка: DLL внутри архива не совпадает с исходной")
-
-    # ---- 2. копия DLL (для справки/прямых ссылок)
-    if not args.no_dll_copy:
-        (ver_dir / "region_cheat.dll").write_bytes(dll_bytes)
-
-    cheat_url = f"{base_url}/files/v{ver}/{zip_name}"
-    dll_url = None if args.no_dll_copy else f"{base_url}/files/v{ver}/region_cheat.dll"
-
-    # ---- 3. дистрибутив лаунчера
     prev = read_previous_latest(out_dir)
-    launcher_block = prev.get("launcher") if isinstance(prev.get("launcher"), dict) else None
+    prev_launcher = prev.get("launcher") if isinstance(prev.get("launcher"), dict) else None
+    launcher_block = prev_launcher
 
+    # ---- 1. exe лаунчера (единственный публикуемый файл; DLL вшита внутрь)
     if not args.skip_launcher:
         exe_path = Path(args.launcher)
         if not exe_path.is_file():
             raise SystemExit(
                 f"Ошибка: лаунчер не найден: {exe_path}\n"
-                "Соберите его (cd Launcher && bash build.sh) или запустите с --skip-launcher, "
-                "если launcher-секция в latest.json уже актуальна."
+                "Соберите его: cd Launcher && bash build.sh"
             )
         exe_bytes = exe_path.read_bytes()
         check_pe(exe_bytes, "TotallyLauncher.exe")
+        if EMBED_MARKER not in exe_bytes:
+            raise SystemExit(
+                "Ошибка: в exe лаунчера нет вшитой DLL (маркер TOTALLY_DLL_EMBEDDED_v1 не найден).\n"
+                "Отдельная DLL и zip не публикуются — пересоберите лаунчер: cd Launcher && bash build.sh"
+            )
+        if dll_bytes not in exe_bytes:
+            raise SystemExit(
+                "Ошибка: DLL из --dll не совпадает с вшитой в exe лаунчера.\n"
+                "Соберите DLL и лаунчер заново: cd чит && bash build.sh; cd ../Launcher && bash build.sh"
+            )
         lver = args.launcher_version
-        lzip_name = f"TotallyLauncher-{lver}.zip"
-        embedded = EMBED_MARKER in exe_bytes
-        if embedded:
-            # Вариант A: DLL уже внутри exe (RCDATA) — отдельный файл в дистрибутив не кладём
-            lfiles = [
-                ("TotallyLauncher.exe", exe_bytes),
-                ("README.txt", LAUNCHER_README.encode("utf-8")),
-            ]
-        else:
-            lfiles = [
-                ("TotallyLauncher.exe", exe_bytes),
-                ("region_cheat.dll", dll_bytes),
-                ("README.txt", LAUNCHER_README.encode("utf-8")),
-            ]
-        lzip_bytes = build_zip(lfiles)
-        print(f" Лаунчер:          DLL {'вшита в exe (RCDATA)' if embedded else 'отдельным файлом в архиве'}")
-        # прямой exe (бот отдаёт ссылку на него — скачивается сразу, без распаковки) + zip (запасной вариант)
+        exe_sha = sha256_bytes(exe_bytes)
+        if prev_launcher and prev_launcher.get("sha256") and prev_launcher.get("sha256") != exe_sha:
+            try:
+                prev_ver = str(prev_launcher.get("version") or "0.0.0")
+                if SEMVER_RE.match(prev_ver) and semver_tuple(lver) <= semver_tuple(prev_ver) and not args.allow_same_launcher:
+                    raise SystemExit(
+                        f"Ошибка: exe лаунчера изменился (sha256 {prev_launcher.get('sha256')[:12]}… → {exe_sha[:12]}…), "
+                        f"а версия лаунчера не выросла ({prev_ver} → {lver}).\n"
+                        "Клиенты не увидят обновление. Поднимите kLauncherVersion в Launcher/src/config.hpp, "
+                        "пересоберите лаунчер или используйте --allow-same-launcher (не рекомендуется)."
+                    )
+            except ValueError:
+                pass
         lexe_name = f"TotallyLauncher-{lver}.exe"
         (launcher_dir / lexe_name).write_bytes(exe_bytes)
-        (launcher_dir / lzip_name).write_bytes(lzip_bytes)
         launcher_block = {
             "version": lver,
             "url": f"{base_url}/files/launcher/{lexe_name}",
-            "sha256": sha256_bytes(exe_bytes),
+            "sha256": exe_sha,
             "size": len(exe_bytes),
-            "zip_url": f"{base_url}/files/launcher/{lzip_name}",
-            "zip_sha256": sha256_bytes(lzip_bytes),
-            "zip_size": len(lzip_bytes),
         }
+        print(f" Лаунчер:          v{lver}, DLL вшита в exe (RCDATA, {len(exe_bytes)} б)")
     elif launcher_block is None:
         raise SystemExit(
             "Ошибка: --skip-launcher указан, но в pages-files/latest.json ещё нет секции launcher — "
             "соберите дистрибутив лаунчера (уберите --skip-launcher)."
         )
+    else:
+        # --skip-launcher: проверяем, что DLL совпадает с уже опубликованным exe (если он есть локально)
+        prev_exe = launcher_dir / f"TotallyLauncher-{launcher_block.get('version')}.exe"
+        if prev_exe.is_file():
+            prev_bytes = prev_exe.read_bytes()
+            if dll_bytes not in prev_bytes:
+                raise SystemExit(
+                    "Ошибка: --skip-launcher, но DLL из --dll не совпадает с уже опубликованным exe лаунчера.\n"
+                    "Соберите DLL и лаунчер заново и публикуйте без --skip-launcher."
+                )
 
-    # ---- 4. latest.json
-    # «что нового» в обновлениях не пишем: notes пустой (поле оставлено для совместимости)
+    # ---- 2. latest.json (без ссылок на отдельную DLL/zip: их в Pages нет)
     latest = {
         "version": ver,
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "url": cheat_url,
-        "sha256": zip_sha,
-        "size": len(zip_bytes),
+        "url": None,
+        "sha256": None,
+        "size": 0,
         "dll_sha256": dll_sha,
-        "dll_url": dll_url,
+        "dll_url": None,
         "notes": list(args.notes),
         "min_version": args.min_version,
         "launcher": launcher_block,
@@ -254,35 +224,33 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "latest.json").write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # ---- 4b. чистка старых файлов: в Pages остаются только актуальные версии чита и лаунчера,
-    #          чтобы старые (в т.ч. неподписанные/уязвимые) сборки нельзя было скачать по URL
+    # ---- 3. чистка: в Pages остаются только latest.json и текущий exe лаунчера
     removed: list[str] = []
     if not args.keep_old:
         files_root = out_dir / "files"
-        cur_ver_dir = f"v{ver}"
         if files_root.is_dir():
+            keep_exe = None
+            if launcher_block:
+                keep_exe = f"TotallyLauncher-{launcher_block['version']}.exe"
             for entry in sorted(files_root.iterdir()):
                 if entry.name == "launcher":
+                    ldir = files_root / "launcher"
+                    for sub in sorted(ldir.iterdir()):
+                        if sub.name != keep_exe:
+                            if sub.is_dir():
+                                shutil.rmtree(sub)
+                            else:
+                                sub.unlink()
+                            removed.append(f"files/launcher/{sub.name}")
                     continue
-                if entry.name != cur_ver_dir:
-                    if entry.is_dir():
-                        shutil.rmtree(entry)
-                    else:
-                        entry.unlink()
-                    removed.append(f"files/{entry.name}")
-        ldir = files_root / "launcher"
-        if ldir.is_dir() and launcher_block:
-            keep = {f"TotallyLauncher-{launcher_block['version']}.exe",
-                    f"TotallyLauncher-{launcher_block['version']}.zip"}
-            for entry in sorted(ldir.iterdir()):
-                if entry.name not in keep:
-                    if entry.is_dir():
-                        shutil.rmtree(entry)
-                    else:
-                        entry.unlink()
-                    removed.append(f"files/launcher/{entry.name}")
+                # любые каталоги/файлы версий чита (v1.1.1/region_cheat*.zip, region_cheat.dll и т.п.)
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+                removed.append(f"files/{entry.name}")
 
-    # ---- 5. копия релиза (для отката)
+    # ---- 4. копия релиза (для отката)
     rel_dir = Path(args.releases_dir)
     rel_dir.mkdir(parents=True, exist_ok=True)
     (rel_dir / f"latest-{ver}.json").write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -290,17 +258,13 @@ def main() -> int:
     # ---- итог
     print("=" * 68)
     print(f" Версия чита:      {ver}")
-    print(f" DLL:              {dll_path}  ({len(dll_bytes)} б)")
+    print(f" DLL (вшита в exe): {dll_path}  ({len(dll_bytes)} б)")
     print(f" dll_sha256:       {dll_sha}")
-    print(f" ZIP:              {zip_path}  ({len(zip_bytes)} б)")
-    print(f" zip sha256:       {zip_sha}")
-    print(f" URL чита:         {cheat_url}")
     if launcher_block:
         print(f" Лаунчер:          v{launcher_block['version']}  ({launcher_block['size']} б)")
         print(f" launcher sha256:  {launcher_block['sha256']}")
         print(f" URL лаунчера:     {launcher_block['url']}  (прямой exe)")
-        if launcher_block.get("zip_url"):
-            print(f" ZIP лаунчера:     {launcher_block['zip_url']}  ({launcher_block['zip_size']} б)")
+    print(" Публикуемые файлы: latest.json + files/launcher/TotallyLauncher-*.exe (zip и открытых DLL нет)")
     print(f" latest.json:      {out_dir / 'latest.json'}")
     print(f" копия релиза:     {rel_dir / ('latest-' + ver + '.json')}")
     if removed:
@@ -309,17 +273,16 @@ def main() -> int:
         print(" Старые версии:    оставлены (--keep-old)")
     print("=" * 68)
     print("")
-    print("Дальше — загрузить в Cloudflare Pages (проект totally-files):")
-    print("  A) Dashboard → Workers & Pages → totally-files → Create deployment →")
-    print(f"     перетащить СОДЕРЖИМОЕ папки: {out_dir}")
-    print("  B) npx wrangler pages deploy \"%s\" --project-name totally-files --branch main" % out_dir)
+    print("Порядок деплоя (если менялся Worker):")
+    print("  1) Worker:  cd Server/worker && npx wrangler deploy")
+    print("  2) Pages:   npx wrangler pages deploy \"%s\" --project-name totally-files --branch main" % out_dir)
     print("")
     print("Проверка после загрузки:")
-    print(f"  curl -s {base_url}/latest.json | head -20")
+    print(f"  curl -s {base_url}/latest.json")
     print("  curl -s https://<worker>/api/v1/latest.json   # то же тело + заголовок X-Signature")
     print("")
     print("Откат: в releases/ лежат копии latest-<версия>.json — вернуть нужный как latest.json")
-    print("        и заново загрузить в Pages (файлы старой версии в files/ остаются).")
+    print("        и заново загрузить в Pages.")
     return 0
 
 

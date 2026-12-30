@@ -7,11 +7,11 @@ Telegram-бот на Render (продажа ключей за Stars), **Cloudfla
 ```
 Server/
 ├─ mock/        локальный mock-сервер (Python stdlib) — эталон контракта для тестов лаунчера
-├─ worker/      Cloudflare Worker: /api/v1/verify, /generate, /reset_hwid, /revoke, /unban,
+├─ worker/      Cloudflare Worker: /api/v1/verify, /heartbeat, /generate, /reset_hwid, /revoke, /unban,
 │               /refund, /lookup, /stats, /sales, /latest.json (подпись Ed25519), /files/<path> (прокси Pages)
 ├─ d1/          schema.sql + migrations/0001_init.sql (база license-db уже создана)
 ├─ bot/         Telegram-бот (aiogram 3.x, long polling на Render): Статус / Информация / Покупка (Stars)
-├─ pages/       publish.py — сборка pages-files/ (zip чита, zip лаунчера, latest.json)
+├─ pages/       publish.py — сборка pages-files/ (latest.json + exe лаунчера; zip и открытых DLL нет)
 ├─ .gitignore
 └─ README.md    этот файл
 ```
@@ -23,7 +23,8 @@ Server/
 
 ```
 Лаунчер ──HTTPS──► Worker (api.<домен> или *.workers.dev)
-                     ├─ POST /api/v1/verify      ──► D1 (licenses, events) + latest.json из Pages
+                     ├─ POST /api/v1/verify      ──► D1 (licenses, events) + latest.json из Pages (nonce в ответе)
+                     ├─ POST /api/v1/heartbeat   ──► D1 (проверка лицензии из DLL чита во время игры, nonce в ответе)
                      ├─ GET  /api/v1/latest.json ──► Pages latest.json → подпись Ed25519 на лету
                      ├─ GET  /files/<path>       ──► Pages files/<path> (прокси)
                      └─ POST /generate|reset_hwid|revoke|unban|refund|lookup|stats|sales ◄── бот (X-Bot-Secret)
@@ -65,14 +66,14 @@ npx wrangler deploy
 curl https://<worker>/health     # 200 + X-Signature
 ```
 Свой домен (опционально): `routes = [{ pattern = "api.<домен>", custom_domain = true }]` в `wrangler.toml`.
-Локальный прогон без Cloudflare: `node test/run.mjs` (76 проверок, D1 через node:sqlite, Pages — заглушка).
+Локальный прогон без Cloudflare: `node test/run.mjs` (89 проверок, D1 через node:sqlite, Pages — заглушка).
 
 ### 4. Файлы в Cloudflare Pages
 ```bash
 cd Server
-python pages/publish.py --version 1.1.1 --notes "Что изменилось"
-# → Server/pages-files/ : latest.json, files/v1.1.1/region_cheat-1.1.1.zip,
-#   files/launcher/TotallyLauncher-1.0.0.exe (прямая ссылка launcher.url) + .zip (запасной)
+python pages/publish.py --version 1.1.2
+# → Server/pages-files/ : latest.json + files/launcher/TotallyLauncher-<lver>.exe (DLL вшита внутрь).
+#   zip-архивов и открытых region_cheat.dll в Pages нет.
 ```
 Загрузить **содержимое** `pages-files/` в проект Pages `totally-files`:
 - Dashboard → Workers & Pages → `totally-files` → Create deployment → drag-and-drop;
@@ -97,19 +98,19 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
    (локальный секрет — не публиковать и не терять; публичный ключ зашит обфусцированным в
    `Launcher/src/core/protect.cpp`). Адрес Worker, публичный ключ подписи ответов и ссылки тоже
    лежат в `protect.cpp` (XOR-обфусцированы), в `settings.ini`/`config.hpp` их нет.
-2. `python pages/publish.py --version 1.2.0` — пересоберёт zip чита, прямую DLL (`dll_url`),
-   `TotallyLauncher-<ver>.exe/.zip` (версия лаунчера берётся из `config.hpp`) и `latest.json`
-   (`dll_sha256`, `dll_url`, `sha256`, `size`, `launcher.version/url/sha256`). «Что нового» (`notes`) не пишется.
-   Старые версии из `pages-files/files/` (прошлые `v*` и `TotallyLauncher-<old>.exe/.zip`) при этом
-   **удаляются автоматически** — в Pages остаются только актуальные файлы (нужно `--keep-old`, чтобы оставить).
-3. Загрузить `pages-files/` в Pages (drag-and-drop или `wrangler pages deploy`).
-4. Готово: Worker отдаёт новый подписанный `latest.json`; лаунчер при запуске сам проверяет:
+2. Поднять `kLauncherVersion` в `Launcher/src/config.hpp`, собрать `bash Launcher/build.sh`.
+3. Если менялся Worker — задеплоить его первым (`cd Server/worker && npx wrangler deploy`): новый
+   лаунчер требует nonce в ответе `/verify` и шлёт `/heartbeat` из DLL.
+4. `python pages/publish.py --version <новая версия чита>` — соберёт `latest.json` и
+   `TotallyLauncher-<lver>.exe` (версия лаунчера берётся из `config.hpp`). Скрипт проверит, что
+   DLL из `--dll` реально вшита в exe, и остановится с ошибкой, если exe изменился, а версия
+   лаунчера не выросла. Старые файлы из `pages-files/files/` (прошлые `v*`, старые exe/zip)
+   **удаляются автоматически** (`--keep-old`, чтобы оставить).
+5. Загрузить `pages-files/` в Pages (drag-and-drop или `wrangler pages deploy`).
+6. Готово: Worker отдаёт новый подписанный `latest.json`; лаунчер при запуске сам проверяет:
    - `launcher.version` > его версии → скачивает новый exe по `launcher.url`, сверяет SHA-256,
-     заменяет себя (`exe.old` → новый exe) и перезапускается (`--updated`);
-   - SHA-256 локальной DLL (вшитой или `region_cheat.dll` рядом) != `dll_sha256` → скачивает DLL
-     по `dll_url`, сверяет SHA-256 и кладёт `region_cheat.dll` рядом с лаунчером (или в папку чита);
+     заменяет себя (`exe.old` → новый exe) и перезапускается (`--updated`); новый exe несёт новую DLL;
    - всё совпадает → «У вас последняя версия». Бот при оплате отправляет новую ссылку на лаунчер.
-   Старые файлы в `files/` можно не удалять (откат = вернуть старый `latest.json` из `pages/releases/`).
 
 Настройки, лицензия, логи и загрузки лаунчера хранятся в папке `config` рядом с `TotallyLauncher.exe`
 (если писать туда нельзя — `%APPDATA%\Totally Launcher`).
@@ -143,30 +144,47 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 **Уровень 1 — обязательно, уже работает (серверная защита):**
 - подпись **каждого** ответа Worker (200/4xx/5xx, `latest.json`, `/health`) Ed25519; приватный ключ
   только в секрете Worker; лаунчер проверяет подпись **до** разбора JSON;
-- HTTPS (WinHTTP в лаунчере);
+- **nonce в `/verify` и `/heartbeat`**: лаунчер/DLL шлют случайный nonce, Worker возвращает его в
+  подписанном теле ответа; несовпадение = ответ не от этого запроса (replay/подмена) → отказ;
+- **`POST /api/v1/heartbeat`**: фоновая проверка лицензии из DLL во время игры (~каждые 3 мин):
+  ключ + HWID → статус/срок/привязка; ответ подписан и содержит nonce; явный отказ
+  (`invalid_key`/`banned`/`expired`/`hwid_mismatch`) мгновенно выключает фичи в DLL;
+- HTTPS (WinHTTP в лаунчере и DLL);
 - проверка ключа/статуса/срока/HWID на сервере; атомарная привязка HWID (гонка двух входов не ломает данные);
 - `dll_sha256` в `/verify` и `latest.json` — лаунчер сверяет SHA-256 `region_cheat.dll` перед внедрением;
 - `license.dat` в лаунчере — DPAPI (привязка к пользователю Windows);
 - `X-Bot-Secret` на бот-эндпоинтах, сравнение за постоянное время;
 - Cloudflare Rate Limiting (100 req/min на IP) → 429 `rate_limited` (правило в Dashboard).
 
-**Уровень 2 — частично уже сделано (клиент, 30.12):**
-- DLL чита вшита в exe ресурсом `RCDATA` (Вариант A): SHA-256 сверяется по байтам до записи на диск,
-  временный файл `%TEMP%\region_cheat.dll` открыт с `FILE_FLAG_DELETE_ON_CLOSE` и удаляется после
-  выхода игры / при следующем запуске лаунчера;
-- привязка DLL к лаунчеру: DLL в `DllMain` проверяет сессию лаунчера (мьютекс + метка в разделяемой
-  памяти, имена и метка обфусцированы XOR); без запущенного лаунчера модуль не инициализируется —
-  «тупое» копирование DLL и сторонний инжектор не работают;
-- `dll_sha256` перед внедрением (как и раньше);
+**Уровень 2 — сделано (клиент, 31.12):**
+- **DLL не работает без лицензии/сервера.** Ключ и HWID передаются из лаунчера в DLL через
+  разделяемую память сессии (обфусцированные имена/метка). В `InitThread` DLL обязана пройти первый
+  `heartbeat` (нет ключа/HWID или сервер явно отклонил — логика не стартует), далее монитор-поток
+  проверяет лицензию каждые ~3 мин (ответ Ed25519 + nonce). При отказе сервера или 3 подряд
+  сетевых/подписных сбоях (~9 мин) фичи выключаются: `LogicThread` вызывает `features::Shutdown()`
+  и перестаёт тикать, `GameThreadTick`/`Render`/меню не работают. «Офлайн-кряк» больше не работает:
+  пропатченная DLL без валидного ключа и связи с Worker'ом бесполезна.
+- **DLL вшита в exe ресурсом `RCDATA`** (Вариант A): SHA-256 сверяется по байтам до записи на диск;
+  временный файл пишется в скрытый случайный каталог `%TEMP%\tlr_<16hex>\region_cheat.dll`
+  (`Hidden+System`, `FILE_FLAG_DELETE_ON_CLOSE`), удаляется после инъекции/выхода игры и подчищается
+  при следующем запуске лаунчера (`embed::cleanup_stale`). Логов на диск лаунчер не пишет.
+- **Привязка DLL к лаунчеру и целостности:** `DllMain` проверяет сессию лаунчера (мьютекс + метка),
+  подпись Ed25519 самого файла DLL (трейлер `TLINTG01`), процесс-хост (только `GTA5.exe` /
+  `RegMP_GameProcess.exe`); `InitThread` — что exe лаунчера (PID из сессии) подписан нашим ключом.
+  Подпись exe лаунчера и самой DLL проверяется до запуска потоков.
+- **Обфускация и антиотладка лаунчера:** адрес Worker, публичный ключ, ссылки и тексты поддержки
+  XOR-обфусцированы (`OBF`/`OBFW`, ключи читаются через `volatile`); проверки отладчика/дампа,
+  подпись собственного exe Ed25519-трейлером, `image_ok()`, сторожевой поток.
+- **В Pages нет открытых DLL и zip:** публикуется только `latest.json` и exe лаунчера (DLL внутри);
+  старые версии/zip/DLL удаляются `publish.py` автоматически.
 - reflective DLL injection сознательно не используется (MinGW C++ со статическим runtime: TLS/.pdata/SEH —
   ручной маппинг хрупок, см. `../Launcher/README.md`).
 
-Осталось из уровня 2 (этап 3):
-- пиннинг сертификата в лаунчере (WinHTTP: проверка отпечатка/публичного ключа цепочки);
-- самопроверка SHA-256 своего exe против зашитого значения;
-- обфускация строк (URL, публичный ключ, тексты ошибок) — XOR/Base64;
-- антиотладка (`IsDebuggerPresent`, `CheckRemoteDebuggerPresent`, PEB `BeingDebugged`, `NtGlobalFlag`);
-- проверка целостности критичных функций (CRC/хеш участков кода);
+Осталось из уровня 2 (этап 3, по желанию):
+- пиннинг сертификата в лаунчере/DLL (WinHTTP: проверка отпечатка/публичного ключа цепочки;
+  осторожно — ротация сертификатов Cloudflare может ломать клиентов);
+- самопроверка SHA-256 своего exe против зашитого значения (сейчас — подпись Ed25519 в трейлере);
+- проверка целостности критичных функций в памяти (CRC/хеш участков кода);
 - задержка/рандомизация при неудачной проверке (не мгновенный выход);
 - проверка родительского процесса (не отладчик/песочница).
 
@@ -182,17 +200,18 @@ Env: `BOT_TOKEN`, `WORKER_URL` (https://<worker>), `BOT_SECRET`, `ADMIN_USER_ID`
 ## DLL в exe (Вариант A) — реализовано
 
 `region_cheat.dll` вшивается в `TotallyLauncher.exe` ресурсом `RCDATA` (`build.sh` берёт
-`../чит/build/region_cheat.dll`); `publish.py` видит маркер `TOTALLY_DLL_EMBEDDED_v1` и кладёт в
-`TotallyLauncher-<ver>.exe` (ссылка `launcher.url`, её отдаёт бот — скачивается сразу exe) и запасной
-`TotallyLauncher-<ver>.zip` только с exe + `README.txt` (без отдельного файла DLL).
+`../чит/build/region_cheat.dll`); `publish.py` проверяет маркер `TOTALLY_DLL_EMBEDDED_v1` и байты DLL
+внутри exe, публикует только `latest.json` и `TotallyLauncher-<ver>.exe` (ссылка `launcher.url`, её
+отдаёт бот — скачивается сразу exe; zip и открытой DLL в Pages нет).
 При «Запустить чит»: если рядом с exe есть `region_cheat.dll` с нужным SHA-256 — используется она,
-иначе DLL извлекается из ресурса в `%TEMP%\region_cheat.dll` (SHA-256 по байтам ресурса сверяется до
-записи, `DELETE_ON_CLOSE`), внедряется и удаляется после выхода игры / при следующем запуске лаунчера.
-Обновление чита = новый exe лаунчера: после смены DLL пересобрать лаунчер (`bash build.sh`) и
-опубликовать (`publish.py --version <ver>`); старый лаунчер сам скачает новый exe, заменит себя и
-перезапустится (см. «Как выпускать обновление»). `latest.json` по-прежнему несёт `dll_sha256`
-актуальной DLL. Повторная покупка/выдача при активном ключе не создаёт второй ключ, а продлевает
-существующий (`POST /api/v1/generate` возвращает `extended: true`, срок прибавляется к текущему).
+иначе DLL извлекается из ресурса в скрытый `%TEMP%\tlr_<16hex>\region_cheat.dll` (SHA-256 по байтам
+ресурса сверяется до записи, `DELETE_ON_CLOSE`), внедряется и удаляется после инъекции/выхода игры.
+Обновление чита = новый exe лаунчера: после смены DLL пересобрать лаунчер (`bash build.sh`), поднять
+`kLauncherVersion` и опубликовать (`publish.py --version <ver>`); старый лаунчер сам скачает новый
+exe, заменит себя и перезапустится (см. «Как выпускать обновление»). `latest.json` по-прежнему несёт
+`dll_sha256` актуальной DLL. Повторная покупка/выдача при активном ключе не создаёт второй ключ, а
+продлевает существующий (`POST /api/v1/generate` возвращает `extended: true`, срок прибавляется к
+текущему).
 
 ## Локальные проверки (без Cloudflare)
 
