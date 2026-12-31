@@ -26,7 +26,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 `latest.json`:
 ```json
 {
-  "version": "1.1.4",
+  "version": "1.1.5",
   "published_at": "2026-12-31T10:00:00Z",
   "url": null,
   "sha256": null,
@@ -57,7 +57,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 
 ```bash
 cd Server
-python pages/publish.py --version 1.1.4
+python pages/publish.py --version 1.1.5
 ```
 
 Аргументы:
@@ -101,7 +101,7 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
 curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.6.exe   # 200, application/octet-stream
-curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.4.zip         # 404 (zip больше не публикуется)
+curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.5.zip         # 404 (zip больше не публикуется)
 curl -s https://<worker>/api/v1/latest.json                                          # то же тело + X-Signature
 ```
 
@@ -110,7 +110,7 @@ curl -s https://<worker>/api/v1/latest.json                                     
 1. Пересобрать `чит/build/region_cheat.dll` (`bash чит/build.sh` — DLL подписывается Ed25519).
 2. Поднять `kLauncherVersion` в `Launcher/src/config.hpp`, пересобрать лаунчер (`bash Launcher/build.sh`).
 3. Если менялся Worker — задеплоить его первым: `cd Server/worker && npx wrangler deploy`.
-4. `python pages/publish.py --version <новая версия чита>` (например `1.1.4`).
+4. `python pages/publish.py --version <новая версия чита>` (например `1.1.5`).
 5. Загрузить `pages-files/` в Pages (A или B).
 6. Готово: Worker отдаёт подписанный `latest.json`; старые лаунчеры видят новую версию, скачивают
    новый exe, заменяют себя и перезапускаются; бот отправляет новую ссылку на лаунчер.
