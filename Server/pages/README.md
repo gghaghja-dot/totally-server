@@ -36,8 +36,8 @@ SHA-256 для манифеста. Обновление чита приходи�
   "notes": [],
   "min_version": "1.0.0",
   "launcher": {
-    "version": "1.0.6",
-    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.6.exe",
+    "version": "1.0.7",
+    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.7.exe",
     "sha256": "<sha256 exe>",
     "size": 7600000
   }
@@ -100,7 +100,7 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 Проверка:
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
-curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.6.exe   # 200, application/octet-stream
+curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.7.exe   # 200, application/octet-stream
 curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.5.zip         # 404 (zip больше не публикуется)
 curl -s https://<worker>/api/v1/latest.json                                          # то же тело + X-Signature
 ```
