@@ -185,12 +185,16 @@ def copy_button(text: str, label: str = "Скопировать ключ"):
 
 
 async def launcher_url() -> str:
-    """Ссылка на ПОСЛЕДНЮЮ версию лаунчера из latest.json (секция launcher.url)."""
-    latest = await api.latest()
-    if latest:
-        url = (latest.get("launcher") or {}).get("url")
-        if isinstance(url, str) and url.startswith("http"):
-            return url
+    """Ссылка на ПОСЛЕДНЮЮ версию лаунчера: Worker latest.json → Pages latest.json → алиас Pages.
+
+    Захардкоженной версии нет: при каждом показе ссылки берётся launcher.url из манифеста,
+    поэтому бот по умолчанию раздаёт актуальный лаунчер (а он сам обновляется при запуске).
+    """
+    for latest in (await api.latest(), await api.latest_from_pages()):
+        if latest:
+            url = (latest.get("launcher") or {}).get("url")
+            if isinstance(url, str) and url.startswith("http"):
+                return url
     return config.FALLBACK_LAUNCHER_URL
 
 
@@ -328,6 +332,9 @@ async def on_launcher(message: Message) -> None:
         await message.answer(config.LAUNCHER_DENY_TEXTS[reason], reply_markup=main_menu(False))
         return
     url = await launcher_url()
+    if not url:
+        await message.answer(config.LAUNCHER_UNAVAILABLE_TEXT)
+        return
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Скачать лаунчер", url=url)],
         [InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL)],
@@ -400,7 +407,8 @@ async def send_key(message: Message, key: str, expires_at: str | None, plan_titl
     cb = copy_button(key)
     if cb is not None:
         rows.append([cb])
-    rows.append([InlineKeyboardButton(text="Скачать лаунчер", url=url)])
+    if url:
+        rows.append([InlineKeyboardButton(text="Скачать лаунчер", url=url)])
     rows.append([InlineKeyboardButton(text="Поддержка", url=config.SUPPORT_URL)])
     lines = [
         "Оплата получена — срок действия ключа продлён." if extended else "Оплата получена — ключ готов.",

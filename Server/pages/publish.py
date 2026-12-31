@@ -208,6 +208,18 @@ def main() -> int:
                     "Соберите DLL и лаунчер заново и публикуйте без --skip-launcher."
                 )
 
+    # ---- 1b. постоянный алиас для бота/сайта: /files/launcher/TotallyLauncher-latest.exe
+    # всегда ведёт (302) на exe текущей версии. Ссылка не зависит от версии и не требует
+    # правок env на Render — бот использует её как запасной вариант по умолчанию.
+    if launcher_block and launcher_block.get("version"):
+        alias_target = f"/files/launcher/TotallyLauncher-{launcher_block['version']}.exe"
+        (out_dir / "_redirects").write_text(
+            "# генерируется publish.py: постоянная ссылка на актуальный лаунчер\n"
+            f"/files/launcher/TotallyLauncher-latest.exe {alias_target} 302\n",
+            encoding="utf-8",
+        )
+        print(f" Алиас Pages:      /files/launcher/TotallyLauncher-latest.exe -> {alias_target} (302)")
+
     # ---- 2. latest.json (без ссылок на отдельную DLL/zip: их в Pages нет)
     latest = {
         "version": ver,

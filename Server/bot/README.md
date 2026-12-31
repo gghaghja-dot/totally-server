@@ -51,8 +51,12 @@ bot/
 
 ### Доступ к лаунчеру (только с активным ключом)
 
-Ссылка на лаунчер (`launcher.url` из `latest.json` через Worker, с проверкой подписи Ed25519 —
-хардкода нет, только `FALLBACK_LAUNCHER_URL` на случай недоступности манифеста) выдаётся **только**
+Ссылка на лаунчер всегда берётся из **последнего** `latest.json`: сначала Worker (`/api/v1/latest.json`,
+с проверкой подписи Ed25519), если Worker недоступен — напрямую с Pages (`PAGES_URL/latest.json`), и
+только если недоступны оба — постоянный алиас `FALLBACK_LAUNCHER_URL`
+(`https://totally-files.pages.dev/files/launcher/TotallyLauncher-latest.exe`, `publish.py` перенаправляет
+его 302 на exe текущей версии). Захардкоженной версии в коде нет: бот по умолчанию раздаёт актуальный
+лаунчер, а тот сам обновляется при запуске. Ссылка выдаётся **только**
 пользователю с активным ключом: `effective_status == "active"` (Worker сам учитывает `expires_at > now`).
 
 | Где | Без ключа / истёк / забанен | Активный ключ |
@@ -99,7 +103,8 @@ Render-сервис** (Manual Deploy → Restart, либо новый депло
 | `PUBLIC_KEY_HEX` | рекомендуется | публичный ключ Ed25519 — бот проверяет подпись `latest.json`; пусто = доверяет HTTPS до Worker |
 | `SUPPORT_URL` / `SUPPORT_HANDLE` | нет | `https://t.me/totally_supp` / `@totally_supp` |
 | `CHANNEL_URL` | нет | `https://t.me/totally_cheat` |
-| `FALLBACK_LAUNCHER_URL` | нет | ссылка на лаунчер, если `latest.json` недоступен |
+| `PAGES_URL` | нет | `https://totally-files.pages.dev` — резервный источник `latest.json` (если Worker недоступен) |
+| `FALLBACK_LAUNCHER_URL` | нет | `https://totally-files.pages.dev/files/launcher/TotallyLauncher-latest.exe` — постоянный алиас на текущий exe (если недоступны Worker и Pages) |
 | `PORT` | нет | Render задаёт сам; health-check слушает `0.0.0.0:$PORT` (по умолчанию `10000`) |
 
 ## Деплой на Render

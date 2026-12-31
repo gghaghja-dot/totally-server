@@ -26,7 +26,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 `latest.json`:
 ```json
 {
-  "version": "1.1.3",
+  "version": "1.1.4",
   "published_at": "2026-12-31T10:00:00Z",
   "url": null,
   "sha256": null,
@@ -36,14 +36,17 @@ SHA-256 для манифеста. Обновление чита приходи�
   "notes": [],
   "min_version": "1.0.0",
   "launcher": {
-    "version": "1.0.4",
-    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.4.exe",
+    "version": "1.0.5",
+    "url": "https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.5.exe",
     "sha256": "<sha256 exe>",
     "size": 7600000
   }
 }
 ```
 `launcher.url` — **прямая ссылка на .exe** последней версии лаунчера: её берёт бот при выдаче ключа.
+В корне `pages-files/` `publish.py` также пишет `_redirects`: `/files/launcher/TotallyLauncher-latest.exe`
+→ 302 на exe текущей версии. Это постоянный алиас (не зависит от версии) — запасная ссылка бота по
+умолчанию и удобная «всегда свежая» ссылка для сайта/канала.
 `launcher.version` — версия лаунчера (берётся из `Launcher/src/config.hpp` автоматически): если она
 больше версии запущенного exe, лаунчер сам скачивает новый exe, сверяет `sha256`, заменяет себя и
 перезапускается. `dll_sha256` — SHA-256 актуальной `region_cheat.dll`: лаунчер сверяет с ним SHA-256
@@ -54,7 +57,7 @@ SHA-256 для манифеста. Обновление чита приходи�
 
 ```bash
 cd Server
-python pages/publish.py --version 1.1.3
+python pages/publish.py --version 1.1.4
 ```
 
 Аргументы:
@@ -97,8 +100,8 @@ npx wrangler pages deploy pages-files --project-name totally-files --branch main
 Проверка:
 ```bash
 curl -s https://totally-files.pages.dev/latest.json
-curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.4.exe   # 200, application/octet-stream
-curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.3.zip         # 404 (zip больше не публикуется)
+curl -sI https://totally-files.pages.dev/files/launcher/TotallyLauncher-1.0.5.exe   # 200, application/octet-stream
+curl -sI https://totally-files.pages.dev/files/v1.1.3/region_cheat-1.1.4.zip         # 404 (zip больше не публикуется)
 curl -s https://<worker>/api/v1/latest.json                                          # то же тело + X-Signature
 ```
 
@@ -107,7 +110,7 @@ curl -s https://<worker>/api/v1/latest.json                                     
 1. Пересобрать `чит/build/region_cheat.dll` (`bash чит/build.sh` — DLL подписывается Ed25519).
 2. Поднять `kLauncherVersion` в `Launcher/src/config.hpp`, пересобрать лаунчер (`bash Launcher/build.sh`).
 3. Если менялся Worker — задеплоить его первым: `cd Server/worker && npx wrangler deploy`.
-4. `python pages/publish.py --version <новая версия чита>` (например `1.1.3`).
+4. `python pages/publish.py --version <новая версия чита>` (например `1.1.4`).
 5. Загрузить `pages-files/` в Pages (A или B).
 6. Готово: Worker отдаёт подписанный `latest.json`; старые лаунчеры видят новую версию, скачивают
    новый exe, заменяют себя и перезапускаются; бот отправляет новую ссылку на лаунчер.
