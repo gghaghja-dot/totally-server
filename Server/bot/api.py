@@ -196,6 +196,31 @@ async def latest() -> dict | None:
     return data
 
 
+async def latest_from_pages() -> dict | None:
+    """Резервный манифест обновлений напрямую с Cloudflare Pages (без подписи Worker-а).
+
+    Используется, если Worker недоступен. None — если Pages не ответил/отдал невалидный JSON.
+    """
+    base = getattr(config, "PAGES_URL", "").strip().rstrip("/")
+    if not base:
+        return None
+    url = base + "/latest.json"
+    try:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers={"Accept": "application/json"}) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json(content_type=None)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Pages latest.json недоступен (%s): %s", url, e)
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("version"), str):
+        return None
+    data.setdefault("ok", True)
+    return data
+
+
 async def auth_check() -> dict:
     """Лёгкая проверка, что Worker принимает X-Bot-Secret: lookup несуществующего ключа.
 

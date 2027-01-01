@@ -23,6 +23,7 @@ def _admins(raw: str) -> list[int]:
 # ------------------------------------------------------------------ окружение
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 WORKER_URL = os.getenv("WORKER_URL", "").strip().rstrip("/")
+PAGES_URL = os.getenv("PAGES_URL", "https://totally-files.pages.dev").strip().rstrip("/")
 BOT_SECRET = os.getenv("BOT_SECRET", "").strip()
 ADMIN_IDS: list[int] = _admins(os.getenv("ADMIN_USER_ID", ""))
 
